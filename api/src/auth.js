@@ -32,6 +32,17 @@ export async function blacklistToken(decoded) {
   }
 }
 
+// Shared by the HTTP middleware below and the Socket.IO auth middleware
+// (api/src/sockets/index.js) — one place that knows what makes a token valid.
+export async function verifyJwt(token) {
+  const decoded = jwt.verify(token, JWT_SECRET); // throws on invalid/expired
+
+  const blacklisted = await pubClient.exists(`bl:${decoded.jti}`);
+  if (blacklisted) throw new Error("token revoked");
+
+  return decoded;
+}
+
 export async function requireAuth(req, res, next) {
   const header = req.headers.authorization ?? "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : null;
@@ -39,13 +50,10 @@ export async function requireAuth(req, res, next) {
 
   let decoded;
   try {
-    decoded = jwt.verify(token, JWT_SECRET);
+    decoded = await verifyJwt(token);
   } catch {
     return res.status(401).json({ error: "invalid or expired token" });
   }
-
-  const blacklisted = await pubClient.exists(`bl:${decoded.jti}`);
-  if (blacklisted) return res.status(401).json({ error: "token revoked" });
 
   req.auth = decoded;
   req.user = { id: decoded.sub, email: decoded.email, displayName: decoded.displayName };

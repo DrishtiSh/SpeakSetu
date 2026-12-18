@@ -44,22 +44,24 @@ roomsRouter.get("/:id", async (req, res) => {
 });
 
 // POST /api/rooms/:id/token -> LiveKit access token for this person
+// Requires the caller to already be an admitted participant (host, or a guest
+// the host let in from the lobby via Socket.IO's join_room/admit flow) — this
+// endpoint only issues media credentials, it doesn't decide who gets in.
 roomsRouter.post("/:id/token", async (req, res) => {
   const { rows } = await pool.query(
-    "SELECT id, livekit_room, status FROM rooms WHERE id = $1",
+    "SELECT id, host_id, livekit_room, status FROM rooms WHERE id = $1",
     [req.params.id]
   );
   const room = rows[0];
   if (!room) return res.status(404).json({ error: "room not found" });
 
-  await pool.query(
-    `INSERT INTO room_participants (room_id, user_id, role, spoken_language)
-     VALUES ($1, $2, $3, $4)`,
-    [room.id, req.user.id, "guest", "en"]
-  );
-
-  if (room.status === "waiting") {
-    await pool.query("UPDATE rooms SET status = 'live' WHERE id = $1", [room.id]);
+  const isHost = room.host_id === req.user.id;
+  if (!isHost) {
+    const { rowCount } = await pool.query(
+      "SELECT 1 FROM room_participants WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL",
+      [room.id, req.user.id]
+    );
+    if (rowCount === 0) return res.status(403).json({ error: "join the lobby first" });
   }
 
   const at = new AccessToken(process.env.LIVEKIT_API_KEY, process.env.LIVEKIT_API_SECRET, {

@@ -229,7 +229,7 @@ function Dashboard({ user, onLogout }) {
     setCreating(true);
     try {
       const room = await apiFetch("/api/rooms", { method: "POST", body: JSON.stringify({ title }) });
-      navigate(`/rooms/${room.id}/call`);
+      navigate(`/rooms/${room.id}/lobby`);
     } catch (err) {
       setError(err.message);
       setCreating(false);
@@ -295,7 +295,7 @@ function Dashboard({ user, onLogout }) {
               {rooms.map((room) => (
                 <Link
                   key={room.id}
-                  to={`/rooms/${room.id}/call`}
+                  to={`/rooms/${room.id}/lobby`}
                   className="flex items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-ink-50 dark:hover:bg-ink-800"
                 >
                   <div className="flex items-center gap-3 min-w-0">
