@@ -4,21 +4,38 @@ import { AccessToken } from "livekit-server-sdk";
 
 import { pool } from "../db/pool.js";
 import { requireAuth } from "../auth.js";
+import { isUuid } from "../lib/validate.js";
 
 export const roomsRouter = Router();
 roomsRouter.use(requireAuth);
 
+// Every :id below is a room id — reject non-UUID-shaped ones up front so a
+// mistyped link (e.g. /rooms/abc/lobby) gets a clean 404 instead of an
+// "invalid input syntax for type uuid" error reaching Postgres.
+roomsRouter.param("id", (req, res, next, id) => {
+  if (!isUuid(id)) return res.status(404).json({ error: "room not found" });
+  next();
+});
+
 // POST /api/rooms -> { title, scheduledFor?, requireAdmission?, participantIds? } => room
 roomsRouter.post("/", async (req, res) => {
   const { title, scheduledFor, requireAdmission, participantIds } = req.body ?? {};
-  if (!title) return res.status(400).json({ error: "title is required" });
+  if (!title || typeof title !== "string" || !title.trim()) {
+    return res.status(400).json({ error: "title is required" });
+  }
+  if (title.trim().length > 200) {
+    return res.status(400).json({ error: "title is too long" });
+  }
+  if (scheduledFor != null && Number.isNaN(Date.parse(scheduledFor))) {
+    return res.status(400).json({ error: "scheduledFor must be a valid date" });
+  }
 
   const livekitRoom = `room-${crypto.randomUUID()}`;
   const { rows } = await pool.query(
     `INSERT INTO rooms (host_id, title, livekit_room, scheduled_for, require_admission)
      VALUES ($1, $2, $3, $4, $5)
      RETURNING id, title, status, scheduled_for, require_admission`,
-    [req.user.id, title, livekitRoom, scheduledFor ?? null, requireAdmission ?? true]
+    [req.user.id, title.trim(), livekitRoom, scheduledFor ?? null, requireAdmission ?? true]
   );
   const room = rows[0];
 
@@ -85,8 +102,14 @@ roomsRouter.post("/:id/token", async (req, res) => {
     if (rowCount === 0) return res.status(403).json({ error: "join the lobby first" });
   }
 
+  // tabId (one random id per browser tab, generated client-side) keeps each
+  // tab's LiveKit media session distinct, so closing one tab doesn't knock
+  // another tab for the same person off the call.
+  const tabId = typeof req.body?.tabId === "string" ? req.body.tabId.slice(0, 64) : null;
+  const identity = tabId ? `${req.user.id}:${tabId}` : req.user.id;
+
   const at = new AccessToken(process.env.LIVEKIT_API_KEY, process.env.LIVEKIT_API_SECRET, {
-    identity: req.user.id,
+    identity,
     name: req.user.displayName,
   });
   at.addGrant({ roomJoin: true, room: room.livekit_room, canPublish: true, canSubscribe: true });

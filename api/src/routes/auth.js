@@ -6,9 +6,13 @@ import { hashPassword, comparePassword, signToken, blacklistToken, requireAuth }
 export const authRouter = Router();
 
 authRouter.post("/register", async (req, res) => {
-  const { email, password, displayName, spokenLanguage } = req.body ?? {};
+  const { password, displayName, spokenLanguage } = req.body ?? {};
+  const email = (req.body?.email ?? "").trim().toLowerCase();
   if (!email || !password || !displayName) {
     return res.status(400).json({ error: "email, password and displayName are required" });
+  }
+  if (password.length < 8) {
+    return res.status(400).json({ error: "password must be at least 8 characters" });
   }
 
   const existing = await pool.query("SELECT 1 FROM users WHERE email = $1", [email]);
@@ -21,14 +25,15 @@ authRouter.post("/register", async (req, res) => {
     `INSERT INTO users (email, password_hash, display_name, spoken_language)
      VALUES ($1, $2, $3, $4)
      RETURNING id, email, display_name, spoken_language`,
-    [email, passwordHash, displayName, spokenLanguage ?? "en"]
+    [email, passwordHash, displayName.trim(), spokenLanguage ?? "en"]
   );
   const user = rows[0];
   res.status(201).json({ token: signToken(user), user });
 });
 
 authRouter.post("/login", async (req, res) => {
-  const { email, password } = req.body ?? {};
+  const { password } = req.body ?? {};
+  const email = (req.body?.email ?? "").trim().toLowerCase();
   if (!email || !password) {
     return res.status(400).json({ error: "email and password are required" });
   }

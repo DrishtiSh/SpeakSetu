@@ -1,21 +1,60 @@
-// Socket.IO event registration — Week 3: join/lobby/admit/deny, presence,
-// chat, typed speech, raise hand. Captions (`set_language`, `subscribeToCaptions`)
-// stay stubs; that's Week 4-5's Redis -> Socket.IO relay.
+// Socket.IO event registration — join/lobby/admit/deny, presence, chat,
+// typed speech, raise hand, host controls. Captions (`set_language`,
+// subscribeToCaptions) stay stubs; that's Week 4-5's Redis -> Socket.IO relay.
 //
 // Room layout per call, all keyed by the DB room id (not the LiveKit room name):
 //   room:<roomId>   admitted participants — presence/chat/raise-hand land here
 //   host:<roomId>   the host's own socket(s) — where lobby_request is sent
 //   lobby:<roomId>  guests waiting on admission — held here until admit/deny
+//
+// A few pieces of per-room state live only in this process' memory (pending
+// lobby requests, raised hands, per-user tab counts) rather than the
+// database, since they're ephemeral and only ever need to be read back by
+// sockets connected to this same server. That's fine at this project's
+// self-hosted, single-instance scale; a future horizontally-scaled
+// deployment would need to move these into Redis alongside the adapter.
 
 import { RoomServiceClient } from "livekit-server-sdk";
 import { pool } from "../db/pool.js";
 import { verifyJwt } from "../auth.js";
+import { isUuid } from "../lib/validate.js";
 
 const roomService = new RoomServiceClient(
   process.env.LIVEKIT_URL,
   process.env.LIVEKIT_API_KEY,
   process.env.LIVEKIT_API_SECRET
 );
+
+const MAX_MESSAGE_LENGTH = 2000;
+const MESSAGE_RATE_LIMIT = { max: 10, windowMs: 10_000 };
+const MESSAGE_HISTORY_LIMIT = 50;
+
+// roomId -> Map<userId, { displayName }> — guests currently waiting on the host.
+const pendingLobbyRequests = new Map();
+// roomId -> Map<userId, displayName> — who currently has a hand raised.
+const raisedHandsByRoom = new Map();
+// "roomId:userId" -> number of connected tabs/sockets, so closing one tab
+// doesn't mark someone as having left while another tab is still connected.
+const activeConnections = new Map();
+// socket.id -> timestamps[] — per-socket chat rate limiting.
+const messageTimestamps = new Map();
+
+function connectionKey(roomId, userId) {
+  return `${roomId}:${userId}`;
+}
+
+// Wraps a socket event handler so a thrown error or rejected promise is
+// logged instead of becoming an unhandled rejection that can crash the
+// whole process for every other connected user.
+function safe(fn) {
+  return async (...args) => {
+    try {
+      await fn(...args);
+    } catch (err) {
+      console.error("socket handler error:", err);
+    }
+  };
+}
 
 async function getRoom(roomId) {
   const { rows } = await pool.query(
@@ -88,12 +127,37 @@ async function getPresence(roomId) {
   return rows;
 }
 
+async function getMessageHistory(roomId) {
+  const { rows } = await pool.query(
+    `SELECT m.id, m.user_id AS "userId", u.display_name AS "displayName", m.kind, m.text, m.created_at AS "at"
+     FROM messages m
+     JOIN users u ON u.id = m.user_id
+     WHERE m.room_id = $1
+     ORDER BY m.created_at DESC
+     LIMIT $2`,
+    [roomId, MESSAGE_HISTORY_LIMIT]
+  );
+  return rows.reverse();
+}
+
+function getRaisedHands(roomId) {
+  const hands = raisedHandsByRoom.get(roomId);
+  if (!hands) return [];
+  return Array.from(hands, ([userId, displayName]) => ({ userId, displayName }));
+}
+
 async function admitToRoom(io, socket, room, isHost) {
   socket.leave(`lobby:${room.id}`);
+  pendingLobbyRequests.get(room.id)?.delete(socket.data.userId);
+  socket.data.pendingRoomId = null;
   socket.data.roomId = room.id;
   socket.data.isHost = isHost;
 
-  if (!(await hasOpenParticipant(room.id, socket.data.userId))) {
+  const key = connectionKey(room.id, socket.data.userId);
+  const count = activeConnections.get(key) ?? 0;
+  activeConnections.set(key, count + 1);
+
+  if (count === 0 && !(await hasOpenParticipant(room.id, socket.data.userId))) {
     await openParticipant(room.id, socket.data.userId, isHost ? "host" : "guest");
   }
   await markRoomLive(room);
@@ -102,15 +166,26 @@ async function admitToRoom(io, socket, room, isHost) {
   if (isHost) socket.join(`host:${room.id}`);
 
   socket.emit("join_result", { status: "admitted" });
+  socket.emit("message_history", await getMessageHistory(room.id));
+  socket.emit("hand_state", getRaisedHands(room.id));
   io.to(`room:${room.id}`).emit("presence", await getPresence(room.id));
+
+  // A host connecting after guests already requested entry — e.g. the host's
+  // tab reloaded — needs those pending requests replayed, not lost.
+  if (isHost) {
+    for (const [userId, info] of pendingLobbyRequests.get(room.id) ?? []) {
+      socket.emit("lobby_request", { userId, displayName: info.displayName });
+    }
+  }
 }
 
 async function handleJoinRoom(io, socket, payload) {
   const roomId = payload?.roomId;
-  if (!roomId) return;
+  if (!isUuid(roomId)) return socket.emit("join_result", { status: "not_found" });
 
   const room = await getRoom(roomId);
   if (!room) return socket.emit("join_result", { status: "not_found" });
+  if (room.status === "ended") return socket.emit("join_result", { status: "ended" });
 
   const isHost = room.host_id === socket.data.userId;
   const alreadyIn = !isHost && (await hasEverParticipated(roomId, socket.data.userId));
@@ -123,6 +198,10 @@ async function handleJoinRoom(io, socket, payload) {
   }
 
   socket.join(`lobby:${roomId}`);
+  socket.data.pendingRoomId = roomId;
+  if (!pendingLobbyRequests.has(roomId)) pendingLobbyRequests.set(roomId, new Map());
+  pendingLobbyRequests.get(roomId).set(socket.data.userId, { displayName: socket.data.displayName });
+
   io.to(`host:${roomId}`).emit("lobby_request", {
     userId: socket.data.userId,
     displayName: socket.data.displayName,
@@ -138,6 +217,8 @@ async function handleAdmitOrDeny(io, socket, payload, admitted) {
   const roomId = socket.data.roomId;
   const waiting = await io.in(`lobby:${roomId}`).fetchSockets();
   const targets = waiting.filter((s) => s.data.userId === targetUserId);
+
+  pendingLobbyRequests.get(roomId)?.delete(targetUserId);
   if (targets.length === 0) return;
 
   if (admitted) {
@@ -147,15 +228,28 @@ async function handleAdmitOrDeny(io, socket, payload, admitted) {
   } else {
     for (const target of targets) {
       target.leave(`lobby:${roomId}`);
+      target.data.pendingRoomId = null;
       target.emit("join_result", { status: "denied" });
     }
   }
 }
 
+function isRateLimited(socket) {
+  const now = Date.now();
+  const timestamps = (messageTimestamps.get(socket.id) ?? []).filter(
+    (at) => now - at < MESSAGE_RATE_LIMIT.windowMs
+  );
+  timestamps.push(now);
+  messageTimestamps.set(socket.id, timestamps);
+  return timestamps.length > MESSAGE_RATE_LIMIT.max;
+}
+
 async function handleMessage(io, socket, payload, kind) {
   const roomId = socket.data.roomId;
   if (!roomId) return;
-  const text = (payload?.text ?? "").trim();
+  if (isRateLimited(socket)) return;
+
+  const text = (payload?.text ?? "").trim().slice(0, MAX_MESSAGE_LENGTH);
   if (!text) return;
 
   const { rows } = await pool.query(
@@ -177,6 +271,12 @@ async function handleMessage(io, socket, payload, kind) {
 function handleHand(io, socket, raised) {
   const roomId = socket.data.roomId;
   if (!roomId) return;
+
+  if (!raisedHandsByRoom.has(roomId)) raisedHandsByRoom.set(roomId, new Map());
+  const hands = raisedHandsByRoom.get(roomId);
+  if (raised) hands.set(socket.data.userId, socket.data.displayName);
+  else hands.delete(socket.data.userId);
+
   io.to(`room:${roomId}`).emit(raised ? "raise_hand" : "lower_hand", {
     userId: socket.data.userId,
     displayName: socket.data.displayName,
@@ -184,9 +284,37 @@ function handleHand(io, socket, raised) {
 }
 
 async function handleDisconnect(io, socket) {
+  messageTimestamps.delete(socket.id);
+
+  // Still waiting in the lobby when the tab closed — let the host's panel
+  // drop the stale request instead of showing someone who already left.
+  if (socket.data.pendingRoomId) {
+    const roomId = socket.data.pendingRoomId;
+    pendingLobbyRequests.get(roomId)?.delete(socket.data.userId);
+    io.to(`host:${roomId}`).emit("lobby_request_cancelled", { userId: socket.data.userId });
+  }
+
   const roomId = socket.data.roomId;
   if (!roomId) return;
+
+  const key = connectionKey(roomId, socket.data.userId);
+  const count = (activeConnections.get(key) ?? 1) - 1;
+  if (count > 0) {
+    activeConnections.set(key, count);
+    return; // another tab for the same person is still connected
+  }
+  activeConnections.delete(key);
+
   await closeParticipant(roomId, socket.data.userId);
+
+  const hands = raisedHandsByRoom.get(roomId);
+  if (hands?.delete(socket.data.userId)) {
+    io.to(`room:${roomId}`).emit("lower_hand", {
+      userId: socket.data.userId,
+      displayName: socket.data.displayName,
+    });
+  }
+
   io.to(`room:${roomId}`).emit("presence", await getPresence(roomId));
 }
 
@@ -212,6 +340,13 @@ async function handleEndCall(io, socket) {
   );
 
   io.to(`room:${roomId}`).emit("call_ended");
+  io.to(`lobby:${roomId}`).emit("call_ended");
+
+  for (const key of Array.from(activeConnections.keys())) {
+    if (key.startsWith(`${roomId}:`)) activeConnections.delete(key);
+  }
+  pendingLobbyRequests.delete(roomId);
+  raisedHandsByRoom.delete(roomId);
 }
 
 // Host-only: toggles whether new guests wait in the lobby or are auto-admitted.
@@ -238,19 +373,19 @@ export function registerSockets(io) {
   });
 
   io.on("connection", (socket) => {
-    socket.on("join_room", (payload) => handleJoinRoom(io, socket, payload));
-    socket.on("admit", (payload) => handleAdmitOrDeny(io, socket, payload, true));
-    socket.on("deny", (payload) => handleAdmitOrDeny(io, socket, payload, false));
-    socket.on("chat_message", (payload) => handleMessage(io, socket, payload, "chat"));
-    socket.on("typed_speech", (payload) => handleMessage(io, socket, payload, "typed_speech"));
-    socket.on("raise_hand", () => handleHand(io, socket, true));
-    socket.on("lower_hand", () => handleHand(io, socket, false));
-    socket.on("end_call", () => handleEndCall(io, socket));
-    socket.on("set_admission_mode", (payload) => handleSetAdmissionMode(io, socket, payload));
+    socket.on("join_room", safe((payload) => handleJoinRoom(io, socket, payload)));
+    socket.on("admit", safe((payload) => handleAdmitOrDeny(io, socket, payload, true)));
+    socket.on("deny", safe((payload) => handleAdmitOrDeny(io, socket, payload, false)));
+    socket.on("chat_message", safe((payload) => handleMessage(io, socket, payload, "chat")));
+    socket.on("typed_speech", safe((payload) => handleMessage(io, socket, payload, "typed_speech")));
+    socket.on("raise_hand", safe(() => handleHand(io, socket, true)));
+    socket.on("lower_hand", safe(() => handleHand(io, socket, false)));
+    socket.on("end_call", safe(() => handleEndCall(io, socket)));
+    socket.on("set_admission_mode", safe((payload) => handleSetAdmissionMode(io, socket, payload)));
     socket.on("set_language", (_payload) => {
       // TODO (Week 4+): forward to the captions service via Redis.
     });
-    socket.on("disconnect", () => handleDisconnect(io, socket));
+    socket.on("disconnect", safe(() => handleDisconnect(io, socket)));
   });
 }
 

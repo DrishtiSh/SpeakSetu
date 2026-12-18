@@ -17,7 +17,7 @@ const variants = {
     "text-ink-600 hover:bg-ink-100 active:bg-ink-200 dark:text-ink-300 dark:hover:bg-ink-800",
   danger: "bg-rose-600 text-white hover:bg-rose-700 active:bg-rose-800",
   gradient:
-    "bg-gradient-to-r from-brand-600 to-accent-500 text-white hover:brightness-110 active:brightness-95",
+    "bg-gradient-to-r from-brand-600 to-accent-700 text-white hover:brightness-110 active:brightness-95",
   light: "bg-white text-brand-700 hover:bg-brand-50 active:bg-brand-100",
 };
 

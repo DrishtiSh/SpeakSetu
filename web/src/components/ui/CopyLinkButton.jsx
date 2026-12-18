@@ -17,7 +17,7 @@ export default function CopyLinkButton({ link, className = "", iconClassName = "
 
   return (
     <>
-      <button type="button" title="Copy call link" onClick={handleCopy} className={className}>
+      <button type="button" title="Copy call link" aria-label="Copy call link" onClick={handleCopy} className={className}>
         {copied ? <Check className={iconClassName} aria-hidden="true" /> : <Copy className={iconClassName} aria-hidden="true" />}
         {children}
       </button>

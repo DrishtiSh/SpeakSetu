@@ -14,6 +14,7 @@ import Logo from "../components/Logo.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
 import Landing from "./Landing.jsx";
 import { extractRoomId } from "../lib/rooms.js";
+import { usePageTitle } from "../lib/usePageTitle.js";
 
 export default function Home() {
   const [user, setUser] = useState(getUser());
@@ -21,9 +22,11 @@ export default function Home() {
   const [params] = useSearchParams();
   const next = params.get("next");
   const [callEndedBanner, setCallEndedBanner] = useState(Boolean(params.get("callEnded")));
+  const [sessionExpiredBanner, setSessionExpiredBanner] = useState(Boolean(params.get("sessionExpired")));
 
-  // A deep link into a specific call skips the marketing page entirely.
-  const [screen, setScreen] = useState(next ? "auth" : "landing");
+  // A deep link into a specific call, or an expired session, skips the
+  // marketing page entirely and goes straight to logging back in.
+  const [screen, setScreen] = useState(next || sessionExpiredBanner ? "auth" : "landing");
   const [authMode, setAuthMode] = useState("login");
 
   function handleAuthed(authedUser) {
@@ -36,12 +39,16 @@ export default function Home() {
     setScreen("auth");
   }
 
-  const banner = callEndedBanner && (
+  const banner = (callEndedBanner || sessionExpiredBanner) && (
     <div className="flex items-center justify-between gap-3 bg-ink-900 px-6 py-2.5 text-sm text-white">
-      <span>That call has ended.</span>
+      <span>{sessionExpiredBanner ? "Your session expired — log in again to continue." : "That call has ended."}</span>
       <button
         type="button"
-        onClick={() => setCallEndedBanner(false)}
+        onClick={() => {
+          setCallEndedBanner(false);
+          setSessionExpiredBanner(false);
+        }}
+        aria-label="Dismiss"
         className="shrink-0 rounded-full p-1 hover:bg-white/10"
       >
         <X className="h-4 w-4" aria-hidden="true" />
@@ -86,6 +93,7 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  usePageTitle(mode === "login" ? "Log in" : "Create account");
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -99,7 +107,7 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
       const data = mode === "login" ? await login(form) : await register(form);
       onAuthed(data.user);
     } catch (err) {
-      setError(mode === "login" ? "Couldn't sign you in — check your email and password." : err.message);
+      setError(mode === "login" && err.status === 401 ? "Couldn't log you in — check your email and password." : err.message);
     } finally {
       setLoading(false);
     }
@@ -152,7 +160,7 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
                 <button
                   type="button"
                   onClick={onBack}
-                  className="inline-flex items-center gap-1.5 text-sm font-medium text-ink-500 hover:text-brand-700 dark:text-ink-400 dark:hover:text-brand-400"
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-ink-600 hover:text-brand-700 dark:text-ink-400 dark:hover:text-brand-400"
                 >
                   <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                   Back
@@ -165,11 +173,11 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
           <h2 className="text-xl font-semibold text-ink-900 dark:text-white">
             {mode === "login" ? "Welcome back" : "Create your account"}
           </h2>
-          <p className="mt-1 text-sm text-ink-500 dark:text-ink-400">
+          <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">
             {next
-              ? "Sign in to join the call you opened."
+              ? "Log in to join the call you opened."
               : mode === "login"
-              ? "Sign in to start or join a call."
+              ? "Log in to start or join a call."
               : "Set up captions and typed speech for your calls."}
           </p>
 
@@ -244,7 +252,7 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
 
           <button
             type="button"
-            className="mt-5 w-full rounded-lg py-1 text-center text-sm text-ink-500 hover:text-brand-700 dark:text-ink-400 dark:hover:text-brand-400"
+            className="mt-5 w-full rounded-lg py-1 text-center text-sm text-ink-600 hover:text-brand-700 dark:text-ink-400 dark:hover:text-brand-400"
             onClick={() => setMode(mode === "login" ? "register" : "login")}
           >
             {mode === "login" ? (
@@ -271,6 +279,7 @@ function Dashboard({ user, onLogout }) {
   const [joinValue, setJoinValue] = useState("");
   const [joinError, setJoinError] = useState(null);
   const navigate = useNavigate();
+  usePageTitle("Dashboard");
 
   function refreshRooms() {
     apiFetch("/api/rooms").then(setRooms).catch((err) => setError(err.message));
@@ -299,7 +308,7 @@ function Dashboard({ user, onLogout }) {
         <div className="mx-auto flex max-w-4xl items-center justify-between px-6 py-4">
           <Logo hindi />
           <div className="flex items-center gap-2">
-            <span className="hidden text-sm text-ink-500 dark:text-ink-400 sm:inline">
+            <span className="hidden text-sm text-ink-600 dark:text-ink-400 sm:inline">
               Signed in as <span className="font-medium text-ink-800 dark:text-ink-200">{user.display_name}</span>
             </span>
             <ThemeToggle />
@@ -318,7 +327,7 @@ function Dashboard({ user, onLogout }) {
 
             <Card className="p-6">
               <h2 className="text-lg font-semibold text-ink-900 dark:text-white">Join a call</h2>
-              <p className="mt-1 text-sm text-ink-500 dark:text-ink-400">
+              <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">
                 Paste a link someone shared with you, or enter the call code.
               </p>
               <form onSubmit={handleJoinCall} className="mt-4 flex flex-col gap-3 sm:flex-row">
@@ -343,7 +352,7 @@ function Dashboard({ user, onLogout }) {
           </div>
 
           <section>
-            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-ink-500 dark:text-ink-400">
+            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-ink-600 dark:text-ink-400">
               Your calls
             </h2>
 
@@ -355,7 +364,7 @@ function Dashboard({ user, onLogout }) {
                   <Video className="h-5 w-5" aria-hidden="true" />
                 </span>
                 <p className="font-medium text-ink-700 dark:text-ink-200">No calls yet</p>
-                <p className="text-sm text-ink-500 dark:text-ink-400">Create your first call above to get started.</p>
+                <p className="text-sm text-ink-600 dark:text-ink-400">Create your first call above to get started.</p>
               </Card>
             ) : (
               <Card className="divide-y divide-ink-100 overflow-hidden dark:divide-ink-800">
@@ -365,12 +374,12 @@ function Dashboard({ user, onLogout }) {
                     className="flex items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-ink-50 dark:hover:bg-ink-800"
                   >
                     <Link to={`/rooms/${room.id}/lobby`} className="flex min-w-0 flex-1 items-center gap-3">
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-ink-100 text-ink-500 dark:bg-ink-800 dark:text-ink-400">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-ink-100 text-ink-600 dark:bg-ink-800 dark:text-ink-400">
                         <Video className="h-4 w-4" aria-hidden="true" />
                       </span>
                       <div className="min-w-0">
                         <span className="block truncate font-medium text-ink-800 dark:text-ink-100">{room.title}</span>
-                        <span className="block text-xs text-ink-500 dark:text-ink-400">
+                        <span className="block text-xs text-ink-600 dark:text-ink-400">
                           {room.is_host ? "Hosted by you" : `Invited by ${room.host_display_name}`}
                           {room.scheduled_for &&
                             ` · ${new Date(room.scheduled_for).toLocaleString([], {
@@ -408,14 +417,14 @@ function UpcomingCalls({ rooms }) {
 
   return (
     <aside className="lg:col-span-1">
-      <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-ink-500 dark:text-ink-400">Upcoming</h2>
+      <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-ink-600 dark:text-ink-400">Upcoming</h2>
       {upcoming.length === 0 ? (
         <Card className="flex flex-col items-center gap-2 px-5 py-8 text-center">
           <span className="flex h-10 w-10 items-center justify-center rounded-full bg-accent-50 text-accent-600 dark:bg-accent-500/10 dark:text-accent-400">
             <CalendarClock className="h-4.5 w-4.5" aria-hidden="true" />
           </span>
           <p className="text-sm font-medium text-ink-700 dark:text-ink-200">No scheduled calls</p>
-          <p className="text-xs text-ink-500 dark:text-ink-400">Schedule one from "Start a call".</p>
+          <p className="text-xs text-ink-600 dark:text-ink-400">Schedule one from "Start a call".</p>
         </Card>
       ) : (
         <div className="space-y-3">
@@ -424,11 +433,11 @@ function UpcomingCalls({ rooms }) {
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="truncate font-medium text-ink-800 dark:text-ink-100">{room.title}</p>
-                  <p className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-500 dark:text-ink-400">
+                  <p className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-600 dark:text-ink-400">
                     <CalendarClock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     {new Date(room.scheduled_for).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
                   </p>
-                  <p className="mt-0.5 text-xs text-ink-400 dark:text-ink-500">
+                  <p className="mt-0.5 text-xs text-ink-400 dark:text-ink-600">
                     {room.is_host ? "Hosted by you" : `Invited by ${room.host_display_name}`}
                   </p>
                 </div>
@@ -504,7 +513,7 @@ function StartCallCard({ onCreated }) {
     return (
       <Card className="p-6">
         <h2 className="text-lg font-semibold text-ink-900 dark:text-white">Call ready</h2>
-        <p className="mt-1 text-sm text-ink-500 dark:text-ink-400">
+        <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">
           Share this link with everyone joining "{createdRoom.title}".
         </p>
         <div className="mt-4 flex items-center gap-2 rounded-lg border border-ink-200 bg-ink-50 px-3 py-2 dark:border-ink-700 dark:bg-ink-950">
@@ -513,17 +522,17 @@ function StartCallCard({ onCreated }) {
           </span>
           <CopyLinkButton
             link={`${window.location.origin}/rooms/${createdRoom.id}/lobby`}
-            className="shrink-0 text-ink-500 hover:text-brand-600 dark:text-ink-400 dark:hover:text-brand-400"
+            className="shrink-0 text-ink-600 hover:text-brand-600 dark:text-ink-400 dark:hover:text-brand-400"
           />
         </div>
         {createdRoom.scheduled_for && (
-          <p className="mt-2 text-xs text-ink-500 dark:text-ink-400">
+          <p className="mt-2 text-xs text-ink-600 dark:text-ink-400">
             Scheduled for{" "}
             {new Date(createdRoom.scheduled_for).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
           </p>
         )}
         {invited.length > 0 && (
-          <p className="mt-2 text-xs text-ink-500 dark:text-ink-400">
+          <p className="mt-2 text-xs text-ink-600 dark:text-ink-400">
             Also invited: {invited.map((p) => p.display_name).join(", ")}
           </p>
         )}
@@ -542,7 +551,7 @@ function StartCallCard({ onCreated }) {
   return (
     <Card className="p-6">
       <h1 className="text-lg font-semibold text-ink-900 dark:text-white">Start a call</h1>
-      <p className="mt-1 text-sm text-ink-500 dark:text-ink-400">
+      <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">
         Give it a name — you'll get a link to share with everyone joining.
       </p>
       <form onSubmit={handleCreateCall} className="mt-4 space-y-3">
@@ -561,7 +570,7 @@ function StartCallCard({ onCreated }) {
             className={`flex-1 rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
               scheduleMode === "now"
                 ? "border-brand-600 bg-brand-50 text-brand-700 dark:border-brand-500 dark:bg-brand-500/10 dark:text-brand-300"
-                : "border-ink-200 text-ink-500 hover:border-ink-300 dark:border-ink-700 dark:text-ink-400"
+                : "border-ink-200 text-ink-600 hover:border-ink-300 dark:border-ink-700 dark:text-ink-400"
             }`}
           >
             Start now
@@ -572,7 +581,7 @@ function StartCallCard({ onCreated }) {
             className={`flex-1 rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
               scheduleMode === "later"
                 ? "border-brand-600 bg-brand-50 text-brand-700 dark:border-brand-500 dark:bg-brand-500/10 dark:text-brand-300"
-                : "border-ink-200 text-ink-500 hover:border-ink-300 dark:border-ink-700 dark:text-ink-400"
+                : "border-ink-200 text-ink-600 hover:border-ink-300 dark:border-ink-700 dark:text-ink-400"
             }`}
           >
             Schedule for later

@@ -3,9 +3,11 @@ import { FileText, ArrowLeft } from "lucide-react";
 import Card from "../components/ui/Card.jsx";
 import Logo from "../components/Logo.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
+import { usePageTitle } from "../lib/usePageTitle.js";
 
 // TODO: GET /api/rooms/:id/transcript (with ?q= search) and /summary, text download.
 export default function Transcript() {
+  usePageTitle("Transcript");
   return (
     <main className="flex min-h-screen flex-col items-center justify-center bg-ink-50 px-6 dark:bg-ink-950">
       <div className="mb-8 flex items-center gap-3">
@@ -18,7 +20,7 @@ export default function Transcript() {
           <FileText className="h-5 w-5" aria-hidden="true" />
         </span>
         <p className="font-medium text-ink-800 dark:text-white">Transcript coming soon</p>
-        <p className="text-sm text-ink-500 dark:text-ink-400">
+        <p className="text-sm text-ink-600 dark:text-ink-400">
           Searchable transcripts and AI call summaries land in a future milestone.
         </p>
         <Link

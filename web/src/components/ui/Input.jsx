@@ -21,7 +21,7 @@ export default function Input({ label, error, icon: Icon, trailing, className = 
         <input
           id={id}
           className={`w-full rounded-lg border border-ink-200 bg-white py-2.5 text-sm text-ink-900
-            placeholder:text-ink-400 transition-shadow
+            placeholder:text-ink-500 transition-shadow
             focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-100
             dark:border-ink-700 dark:bg-ink-800 dark:text-white dark:placeholder:text-ink-500
             dark:focus:border-brand-500 dark:focus:ring-brand-900/40

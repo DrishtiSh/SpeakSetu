@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Captions,
@@ -188,12 +188,12 @@ function Hero({ onGetStarted, onJoinCall }) {
             Captions for
             <br />
             every voice on{" "}
-            <span className="bg-gradient-to-r from-brand-600 via-brand-400 to-accent-500 bg-clip-text text-transparent">
+            <span className="bg-gradient-to-r from-brand-600 to-accent-700 bg-clip-text text-transparent dark:from-brand-600 dark:via-brand-400 dark:to-accent-500">
               the call.
             </span>
           </h1>
 
-          <p className="mt-6 max-w-md text-lg text-ink-500 dark:text-ink-400">
+          <p className="mt-6 max-w-md text-lg text-ink-600 dark:text-ink-400">
             Live English and Hindi captions under every speaker, typed messages read aloud to
             the room, and a searchable transcript when you're done — open source and
             self-hostable.
@@ -212,15 +212,15 @@ function Hero({ onGetStarted, onJoinCall }) {
           <button
             type="button"
             onClick={onJoinCall}
-            className="mt-4 text-sm font-medium text-ink-500 hover:text-brand-700 dark:text-ink-400 dark:hover:text-brand-400"
+            className="mt-4 text-sm font-medium text-ink-600 hover:text-brand-700 dark:text-ink-400 dark:hover:text-brand-400"
           >
             Have a call link? Join instead →
           </button>
 
           <ul className="mt-10 flex flex-wrap gap-x-6 gap-y-3">
             {TRUST_ITEMS.map(({ icon: Icon, label }) => (
-              <li key={label} className="flex items-center gap-2 text-sm text-ink-500 dark:text-ink-400">
-                <Icon className="h-4 w-4 text-ink-400 dark:text-ink-500" aria-hidden="true" />
+              <li key={label} className="flex items-center gap-2 text-sm text-ink-600 dark:text-ink-400">
+                <Icon className="h-4 w-4 text-ink-400 dark:text-ink-600" aria-hidden="true" />
                 {label}
               </li>
             ))}
@@ -294,7 +294,7 @@ function CallMockup() {
         </span>
         <div>
           <p className="text-xs font-semibold text-ink-800 dark:text-white">Typed message</p>
-          <p className="text-xs text-ink-500 dark:text-ink-400">"Can you repeat that?"</p>
+          <p className="text-xs text-ink-600 dark:text-ink-400">"Can you repeat that?"</p>
         </div>
       </div>
 
@@ -349,7 +349,7 @@ function Features() {
                 <Icon className="h-6 w-6" aria-hidden="true" />
               </span>
               <h3 className="mt-5 text-lg font-semibold text-ink-900 dark:text-white">{title}</h3>
-              <p className="mt-2 text-ink-500 dark:text-ink-400">{body}</p>
+              <p className="mt-2 text-ink-600 dark:text-ink-400">{body}</p>
             </div>
           ))}
         </div>
@@ -382,13 +382,13 @@ function HowItWorks() {
             >
               <span
                 className="flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br
-                  from-brand-600 to-accent-500 text-sm font-semibold text-white shadow-soft
+                  from-brand-600 to-accent-700 text-sm font-semibold text-white shadow-soft
                   transition-transform duration-300 group-hover:scale-110"
               >
                 {step.n}
               </span>
               <h3 className="mt-5 font-semibold text-ink-900 dark:text-white">{step.title}</h3>
-              <p className="mt-1.5 text-ink-500 dark:text-ink-400">{step.body}</p>
+              <p className="mt-1.5 text-ink-600 dark:text-ink-400">{step.body}</p>
             </div>
           ))}
         </div>
@@ -400,7 +400,7 @@ function HowItWorks() {
 function CtaBand({ onGetStarted }) {
   return (
     <section className="px-6 pb-24">
-      <div className="mx-auto max-w-6xl overflow-hidden rounded-3xl bg-gradient-to-r from-brand-700 via-brand-600 to-accent-500 px-8 py-14 text-center shadow-popover sm:px-16">
+      <div className="mx-auto max-w-6xl overflow-hidden rounded-3xl bg-gradient-to-r from-brand-700 via-brand-600 to-accent-700 px-8 py-14 text-center shadow-popover sm:px-16">
         <h2 className="font-display text-3xl font-bold tracking-tight text-white sm:text-4xl">
           Ready to make your next call accessible?
         </h2>
@@ -425,6 +425,33 @@ function JoinCallModal({ open, onClose }) {
   const navigate = useNavigate();
   const [value, setValue] = useState("");
   const [error, setError] = useState(null);
+  const dialogRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    dialogRef.current?.focus();
+
+    function onKeyDown(e) {
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (e.key !== "Tab" || !dialogRef.current) return;
+      const focusable = dialogRef.current.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -444,25 +471,34 @@ function JoinCallModal({ open, onClose }) {
       onClick={onClose}
     >
       <div
-        className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-popover animate-fade-in dark:bg-ink-900"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="join-call-title"
+        tabIndex={-1}
+        className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-popover outline-none animate-fade-in dark:bg-ink-900"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-ink-900 dark:text-white">Join a call</h2>
+          <h2 id="join-call-title" className="text-lg font-semibold text-ink-900 dark:text-white">
+            Join a call
+          </h2>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close"
             className="inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-400 hover:bg-ink-100 dark:hover:bg-ink-800"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
-        <p className="mt-1 text-sm text-ink-500 dark:text-ink-400">
+        <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">
           Paste the link someone shared with you, or enter the call code.
         </p>
         <form onSubmit={handleSubmit} className="mt-4 space-y-3">
           <Input
             autoFocus
+            aria-label="Call link or code"
             placeholder="e.g. a shared call link or code"
             value={value}
             onChange={(e) => {
@@ -485,7 +521,7 @@ function Footer() {
     <footer className="border-t border-ink-100 py-10 dark:border-ink-800">
       <div className="mx-auto flex max-w-6xl flex-col items-center gap-3 px-6 text-center sm:flex-row sm:justify-between sm:text-left">
         <Logo hindi />
-        <p className="text-sm text-ink-500 dark:text-ink-400">
+        <p className="text-sm text-ink-600 dark:text-ink-400">
           Open source · MIT licensed · built for deaf and hard-of-hearing users first.
         </p>
       </div>

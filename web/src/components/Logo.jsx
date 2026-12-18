@@ -32,7 +32,7 @@ export default function Logo({ className = "", tone = "default", hindi = false }
           <span className={inverted ? "text-brand-200" : "text-brand-600 dark:text-brand-400"}>Setu</span>
         </span>
         {hindi && (
-          <span className={`text-sm ${inverted ? "text-brand-200" : "text-ink-500 dark:text-ink-400"}`}>
+          <span className={`text-sm ${inverted ? "text-brand-200" : "text-ink-600 dark:text-ink-400"}`}>
             स्पीकसेतु
           </span>
         )}

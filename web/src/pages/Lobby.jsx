@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Video, Loader2, XCircle, AlertTriangle } from "lucide-react";
+import { Video, Loader2, XCircle, AlertTriangle, CalendarX } from "lucide-react";
 import { connectSocket } from "../lib/socket.js";
 import { getToken } from "../lib/auth.js";
+import { usePageTitle } from "../lib/usePageTitle.js";
 import Button from "../components/ui/Button.jsx";
 import Card from "../components/ui/Card.jsx";
 import Logo from "../components/Logo.jsx";
@@ -11,36 +12,50 @@ import ThemeToggle from "../components/ThemeToggle.jsx";
 export default function Lobby() {
   const { roomId } = useParams();
   const navigate = useNavigate();
-  // "connecting" | "waiting" | "denied" | "not_found" | "error"
+  // "connecting" | "waiting" | "denied" | "not_found" | "ended" | "error"
   const [status, setStatus] = useState("connecting");
   const socketRef = useRef(null);
+  usePageTitle("Lobby");
 
-  useEffect(() => {
+  function connectAndJoin() {
     const token = getToken();
     if (!token) {
       navigate(`/?next=/rooms/${roomId}/lobby`);
-      return;
+      return undefined;
     }
 
+    setStatus("connecting");
     const socket = connectSocket(token);
     socketRef.current = socket;
 
     socket.on("connect_error", () => setStatus("error"));
+    socket.on("call_ended", () => navigate("/?callEnded=1"));
 
     socket.on("join_result", (result) => {
       if (result.status === "admitted") navigate(`/rooms/${roomId}/call`);
-      else setStatus(result.status); // "waiting" | "denied" | "not_found"
+      else setStatus(result.status); // "waiting" | "denied" | "not_found" | "ended"
     });
 
     socket.connect();
     socket.emit("join_room", { roomId });
 
-    return () => socket.disconnect();
+    return socket;
+  }
+
+  useEffect(() => {
+    const socket = connectAndJoin();
+    return () => socket?.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomId, navigate]);
 
   function leave() {
     socketRef.current?.disconnect();
     navigate("/");
+  }
+
+  function retry() {
+    socketRef.current?.disconnect();
+    connectAndJoin();
   }
 
   return (
@@ -50,14 +65,14 @@ export default function Lobby() {
         <ThemeToggle />
       </div>
 
-      <Card className="w-full max-w-md p-8 text-center animate-fade-in">
+      <Card className="w-full max-w-md p-8 text-center animate-fade-in" aria-live="polite">
         {status === "denied" ? (
           <>
             <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400">
               <XCircle className="h-5 w-5" aria-hidden="true" />
             </span>
             <p className="mt-4 font-medium text-ink-800 dark:text-white">The host didn't let you in</p>
-            <p className="mt-1 text-sm text-ink-500 dark:text-ink-400">You can try again later.</p>
+            <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">You can try again later.</p>
             <Button variant="secondary" className="mt-6 w-full" onClick={leave}>
               Back home
             </Button>
@@ -68,7 +83,18 @@ export default function Lobby() {
               <AlertTriangle className="h-5 w-5" aria-hidden="true" />
             </span>
             <p className="mt-4 font-medium text-ink-800 dark:text-white">This call doesn't exist</p>
-            <p className="mt-1 text-sm text-ink-500 dark:text-ink-400">Check the link and try again.</p>
+            <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">Check the link and try again.</p>
+            <Button variant="secondary" className="mt-6 w-full" onClick={leave}>
+              Back home
+            </Button>
+          </>
+        ) : status === "ended" ? (
+          <>
+            <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-ink-100 text-ink-600 dark:bg-ink-800 dark:text-ink-400">
+              <CalendarX className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <p className="mt-4 font-medium text-ink-800 dark:text-white">This call has ended</p>
+            <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">The host ended it for everyone.</p>
             <Button variant="secondary" className="mt-6 w-full" onClick={leave}>
               Back home
             </Button>
@@ -79,15 +105,20 @@ export default function Lobby() {
               <AlertTriangle className="h-5 w-5" aria-hidden="true" />
             </span>
             <p className="mt-4 font-medium text-ink-800 dark:text-white">Couldn't connect</p>
-            <p className="mt-1 text-sm text-ink-500 dark:text-ink-400">Check your connection and try again.</p>
-            <Button variant="secondary" className="mt-6 w-full" onClick={leave}>
-              Back home
-            </Button>
+            <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">Check your connection and try again.</p>
+            <div className="mt-6 flex gap-3">
+              <Button variant="secondary" className="flex-1" onClick={leave}>
+                Back home
+              </Button>
+              <Button variant="primary" className="flex-1" onClick={retry}>
+                Try again
+              </Button>
+            </div>
           </>
         ) : (
           <>
             <div className="mx-auto flex aspect-video w-full items-center justify-center rounded-xl bg-ink-900">
-              <Video className="h-8 w-8 text-ink-500" aria-hidden="true" />
+              <Video className="h-8 w-8 text-ink-600" aria-hidden="true" />
             </div>
 
             <div className="mt-6 flex items-center justify-center gap-2 text-ink-700 dark:text-ink-200">
@@ -96,12 +127,14 @@ export default function Lobby() {
                 {status === "waiting" ? "Waiting for the host to let you in" : "Connecting…"}
               </p>
             </div>
-            <p className="mt-1 text-sm text-ink-500 dark:text-ink-400">
-              You'll join the call as soon as they admit you.
-            </p>
+            {status === "waiting" && (
+              <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">
+                You'll join the call as soon as they let you in.
+              </p>
+            )}
 
             <Button variant="secondary" className="mt-6 w-full" onClick={leave}>
-              Leave lobby
+              Cancel
             </Button>
           </>
         )}
