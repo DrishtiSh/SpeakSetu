@@ -8,26 +8,45 @@ import { requireAuth } from "../auth.js";
 export const roomsRouter = Router();
 roomsRouter.use(requireAuth);
 
-// POST /api/rooms -> { title } => { id, title, status }
+// POST /api/rooms -> { title, scheduledFor?, requireAdmission?, participantIds? } => room
 roomsRouter.post("/", async (req, res) => {
-  const { title } = req.body ?? {};
+  const { title, scheduledFor, requireAdmission, participantIds } = req.body ?? {};
   if (!title) return res.status(400).json({ error: "title is required" });
 
   const livekitRoom = `room-${crypto.randomUUID()}`;
   const { rows } = await pool.query(
-    `INSERT INTO rooms (host_id, title, livekit_room)
-     VALUES ($1, $2, $3)
-     RETURNING id, title, status`,
-    [req.user.id, title, livekitRoom]
+    `INSERT INTO rooms (host_id, title, livekit_room, scheduled_for, require_admission)
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING id, title, status, scheduled_for, require_admission`,
+    [req.user.id, title, livekitRoom, scheduledFor ?? null, requireAdmission ?? true]
   );
-  res.status(201).json(rows[0]);
+  const room = rows[0];
+
+  if (Array.isArray(participantIds) && participantIds.length > 0) {
+    // SELECT ... FROM users WHERE id = ANY(...) both validates the ids are
+    // real users and drops any bogus ones; excludes the host just in case.
+    await pool.query(
+      `INSERT INTO room_invites (room_id, user_id, invited_by)
+       SELECT $1, u.id, $2 FROM users u WHERE u.id = ANY($3::uuid[]) AND u.id != $2
+       ON CONFLICT DO NOTHING`,
+      [room.id, req.user.id, participantIds]
+    );
+  }
+
+  res.status(201).json(room);
 });
 
-// GET /api/rooms -> my past calls
+// GET /api/rooms -> rooms I host, am invited to, or have joined before
 roomsRouter.get("/", async (req, res) => {
   const { rows } = await pool.query(
-    `SELECT id, title, status, created_at, ended_at FROM rooms
-     WHERE host_id = $1 ORDER BY created_at DESC`,
+    `SELECT r.id, r.title, r.status, r.scheduled_for, r.require_admission, r.created_at, r.ended_at,
+            (r.host_id = $1) AS is_host, h.display_name AS host_display_name
+     FROM rooms r
+     JOIN users h ON h.id = r.host_id
+     WHERE r.host_id = $1
+        OR EXISTS (SELECT 1 FROM room_invites ri WHERE ri.room_id = r.id AND ri.user_id = $1)
+        OR EXISTS (SELECT 1 FROM room_participants rp WHERE rp.room_id = r.id AND rp.user_id = $1)
+     ORDER BY r.created_at DESC`,
     [req.user.id]
   );
   res.json(rows);
@@ -36,7 +55,8 @@ roomsRouter.get("/", async (req, res) => {
 // GET /api/rooms/:id -> call details and status
 roomsRouter.get("/:id", async (req, res) => {
   const { rows } = await pool.query(
-    "SELECT id, title, status, created_at, ended_at FROM rooms WHERE id = $1",
+    `SELECT id, host_id, title, status, scheduled_for, require_admission, created_at, ended_at
+     FROM rooms WHERE id = $1`,
     [req.params.id]
   );
   if (rows.length === 0) return res.status(404).json({ error: "room not found" });
@@ -54,6 +74,7 @@ roomsRouter.post("/:id/token", async (req, res) => {
   );
   const room = rows[0];
   if (!room) return res.status(404).json({ error: "room not found" });
+  if (room.status === "ended") return res.status(410).json({ error: "this call has ended" });
 
   const isHost = room.host_id === req.user.id;
   if (!isHost) {

@@ -8,6 +8,7 @@ import { createAdapter } from "@socket.io/redis-adapter";
 import { pubClient, subClient, captionsSubClient } from "./redis.js";
 import { authRouter } from "./routes/auth.js";
 import { roomsRouter } from "./routes/rooms.js";
+import { usersRouter } from "./routes/users.js";
 import { webhooksRouter } from "./routes/webhooks.js";
 import { registerSockets, subscribeToCaptions } from "./sockets/index.js";
 
@@ -19,6 +20,7 @@ app.get("/health", (_req, res) => res.json({ ok: true }));
 
 app.use("/api/auth", authRouter);
 app.use("/api/rooms", roomsRouter);
+app.use("/api/users", usersRouter);
 app.use("/api/webhooks", webhooksRouter);
 
 const server = http.createServer(app);

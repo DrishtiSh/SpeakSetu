@@ -9,7 +9,20 @@ import {
   useTracks,
 } from "@livekit/components-react";
 import { Track } from "livekit-client";
-import { AlertTriangle, Loader2, MessageSquare, Hand, X, Volume2, Send, Mic } from "lucide-react";
+import {
+  AlertTriangle,
+  Loader2,
+  MessageSquare,
+  Hand,
+  X,
+  Volume2,
+  Send,
+  Mic,
+  PhoneOff,
+  Lock,
+  LockOpen,
+  Info,
+} from "lucide-react";
 import "@livekit/components-styles";
 
 import { apiFetch } from "../lib/api.js";
@@ -19,6 +32,7 @@ import { playChime } from "../lib/chime.js";
 import Logo from "../components/Logo.jsx";
 import Button from "../components/ui/Button.jsx";
 import Badge from "../components/ui/Badge.jsx";
+import CopyLinkButton from "../components/ui/CopyLinkButton.jsx";
 
 // TODO (Milestone 2+): live captions under each tile.
 export default function Call() {
@@ -39,6 +53,12 @@ export default function Call() {
   const [raisedHands, setRaisedHands] = useState([]); // [{ userId, displayName }]
   const [readAloud, setReadAloud] = useState(true);
   const [toast, setToast] = useState(null);
+  const [requireAdmission, setRequireAdmission] = useState(true);
+  const [confirmEndOpen, setConfirmEndOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(true);
+
+  const isHost = room && user && room.host_id === user.id;
+  const shareLink = `${window.location.origin}/rooms/${roomId}/lobby`;
 
   useEffect(() => {
     readAloudRef.current = readAloud;
@@ -81,10 +101,14 @@ export default function Call() {
       Promise.all([apiFetch(`/api/rooms/${roomId}`), apiFetch(`/api/rooms/${roomId}/token`, { method: "POST" })])
         .then(([roomInfo, tokenInfo]) => {
           setRoom(roomInfo);
+          setRequireAdmission(roomInfo.require_admission);
           setConnection(tokenInfo);
         })
         .catch((err) => setError(err.message));
     });
+
+    socket.on("admission_mode", ({ requireAdmission: value }) => setRequireAdmission(value));
+    socket.on("call_ended", () => navigate("/?callEnded=1"));
 
     socket.on("chat_message", (msg) => receiveMessage(msg, "chat"));
     socket.on("typed_speech", (msg) => receiveMessage(msg, "typed_speech"));
@@ -117,6 +141,17 @@ export default function Call() {
   const myHandRaised = raisedHands.some((p) => p.userId === user?.id);
   function toggleHand() {
     socketRef.current?.emit(myHandRaised ? "lower_hand" : "raise_hand");
+  }
+
+  function endCall() {
+    socketRef.current?.emit("end_call");
+    setConfirmEndOpen(false);
+  }
+
+  function toggleAdmissionMode() {
+    const next = !requireAdmission;
+    setRequireAdmission(next);
+    socketRef.current?.emit("set_admission_mode", { requireAdmission: next });
   }
 
   function openPanel() {
@@ -166,7 +201,24 @@ export default function Call() {
           <span className="h-5 w-px bg-white/10" aria-hidden="true" />
           <h1 className="truncate font-medium text-white">{room?.title}</h1>
         </div>
-        <Badge status="live">Live</Badge>
+        <div className="flex items-center gap-2">
+          {isHost && (
+            <button
+              type="button"
+              onClick={toggleAdmissionMode}
+              title={requireAdmission ? "Guests wait for you to let them in" : "Anyone with the link joins instantly"}
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/20"
+            >
+              {requireAdmission ? (
+                <Lock className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <LockOpen className="h-3 w-3" aria-hidden="true" />
+              )}
+              {requireAdmission ? "Admission required" : "Open to anyone"}
+            </button>
+          )}
+          <Badge status="live">Live</Badge>
+        </div>
       </div>
 
       <CallLayout />
@@ -199,6 +251,24 @@ export default function Call() {
             </span>
           )}
         </button>
+        <button
+          type="button"
+          onClick={() => setDetailsOpen((v) => !v)}
+          className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-medium text-white hover:bg-white/20"
+        >
+          <Info className="h-4 w-4" aria-hidden="true" />
+          Meeting details
+        </button>
+        {isHost && (
+          <button
+            type="button"
+            onClick={() => setConfirmEndOpen(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-rose-600 px-4 text-sm font-medium text-white hover:bg-rose-500"
+          >
+            <PhoneOff className="h-4 w-4" aria-hidden="true" />
+            End meeting
+          </button>
+        )}
       </div>
 
       <RoomAudioRenderer />
@@ -214,6 +284,26 @@ export default function Call() {
               {p.displayName}
             </span>
           ))}
+        </div>
+      )}
+
+      {detailsOpen && (
+        <div className="absolute bottom-20 left-1/2 z-30 w-full max-w-sm -translate-x-1/2 rounded-2xl bg-ink-900 p-5 shadow-popover ring-1 ring-white/10 animate-fade-in">
+          <div className="flex items-center justify-between">
+            <h2 className="font-medium text-white">Meeting details</h2>
+            <button
+              type="button"
+              onClick={() => setDetailsOpen(false)}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-400 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+          <p className="mt-1 truncate text-sm text-ink-400">{room?.title}</p>
+          <div className="mt-3 flex items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-2">
+            <span className="flex-1 truncate text-sm text-ink-100">{shareLink}</span>
+            <CopyLinkButton link={shareLink} className="shrink-0 text-ink-300 hover:text-white" />
+          </div>
         </div>
       )}
 
@@ -234,6 +324,32 @@ export default function Call() {
         readAloud={readAloud}
         setReadAloud={setReadAloud}
       />
+
+      {confirmEndOpen && (
+        <div
+          className="absolute inset-0 z-40 flex items-center justify-center bg-ink-950/70 px-6"
+          onClick={() => setConfirmEndOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-ink-900 p-6 text-center shadow-popover ring-1 ring-white/10"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-rose-500/10 text-rose-400">
+              <PhoneOff className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <p className="mt-4 font-medium text-white">End the meeting for everyone?</p>
+            <p className="mt-1 text-sm text-ink-400">Everyone still on the call will be disconnected.</p>
+            <div className="mt-5 flex gap-3">
+              <Button variant="secondary" className="flex-1" onClick={() => setConfirmEndOpen(false)}>
+                Cancel
+              </Button>
+              <Button variant="danger" className="flex-1" onClick={endCall}>
+                End meeting
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </LiveKitRoom>
   );
 }

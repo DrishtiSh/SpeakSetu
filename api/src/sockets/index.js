@@ -7,12 +7,19 @@
 //   host:<roomId>   the host's own socket(s) — where lobby_request is sent
 //   lobby:<roomId>  guests waiting on admission — held here until admit/deny
 
+import { RoomServiceClient } from "livekit-server-sdk";
 import { pool } from "../db/pool.js";
 import { verifyJwt } from "../auth.js";
 
+const roomService = new RoomServiceClient(
+  process.env.LIVEKIT_URL,
+  process.env.LIVEKIT_API_KEY,
+  process.env.LIVEKIT_API_SECRET
+);
+
 async function getRoom(roomId) {
   const { rows } = await pool.query(
-    "SELECT id, host_id, livekit_room, status FROM rooms WHERE id = $1",
+    "SELECT id, host_id, livekit_room, status, require_admission FROM rooms WHERE id = $1",
     [roomId]
   );
   return rows[0] ?? null;
@@ -33,6 +40,16 @@ async function hasOpenParticipant(roomId, userId) {
 async function hasEverParticipated(roomId, userId) {
   const { rows } = await pool.query(
     "SELECT 1 FROM room_participants WHERE room_id = $1 AND user_id = $2 LIMIT 1",
+    [roomId, userId]
+  );
+  return rows.length > 0;
+}
+
+// A guest the host explicitly invited is pre-approved — they skip the lobby
+// the same as a returning guest, even the first time they join.
+async function isInvited(roomId, userId) {
+  const { rows } = await pool.query(
+    "SELECT 1 FROM room_invites WHERE room_id = $1 AND user_id = $2 LIMIT 1",
     [roomId, userId]
   );
   return rows.length > 0;
@@ -97,8 +114,10 @@ async function handleJoinRoom(io, socket, payload) {
 
   const isHost = room.host_id === socket.data.userId;
   const alreadyIn = !isHost && (await hasEverParticipated(roomId, socket.data.userId));
+  const invited = !isHost && !alreadyIn && (await isInvited(roomId, socket.data.userId));
+  const bypassLobby = isHost || alreadyIn || invited || !room.require_admission;
 
-  if (isHost || alreadyIn) {
+  if (bypassLobby) {
     await admitToRoom(io, socket, room, isHost);
     return;
   }
@@ -171,6 +190,39 @@ async function handleDisconnect(io, socket) {
   io.to(`room:${roomId}`).emit("presence", await getPresence(roomId));
 }
 
+// Host-only: ends the call for everyone, not just this socket. Force-drops
+// every WebRTC participant via LiveKit, closes all open sessions, and marks
+// the room ended — distinct from a single person disconnecting/leaving.
+async function handleEndCall(io, socket) {
+  if (!socket.data.isHost || !socket.data.roomId) return;
+  const roomId = socket.data.roomId;
+  const room = await getRoom(roomId);
+  if (!room) return;
+
+  try {
+    await roomService.deleteRoom(room.livekit_room);
+  } catch {
+    // Already gone on LiveKit's side (e.g. no one had connected media yet) — fine.
+  }
+
+  await pool.query("UPDATE rooms SET status = 'ended', ended_at = now() WHERE id = $1", [roomId]);
+  await pool.query(
+    "UPDATE room_participants SET left_at = now() WHERE room_id = $1 AND left_at IS NULL",
+    [roomId]
+  );
+
+  io.to(`room:${roomId}`).emit("call_ended");
+}
+
+// Host-only: toggles whether new guests wait in the lobby or are auto-admitted.
+async function handleSetAdmissionMode(io, socket, payload) {
+  if (!socket.data.isHost || !socket.data.roomId) return;
+  const requireAdmission = !!payload?.requireAdmission;
+  const roomId = socket.data.roomId;
+  await pool.query("UPDATE rooms SET require_admission = $1 WHERE id = $2", [requireAdmission, roomId]);
+  io.to(`room:${roomId}`).emit("admission_mode", { requireAdmission });
+}
+
 export function registerSockets(io) {
   io.use(async (socket, next) => {
     const token = socket.handshake.auth?.token;
@@ -193,6 +245,8 @@ export function registerSockets(io) {
     socket.on("typed_speech", (payload) => handleMessage(io, socket, payload, "typed_speech"));
     socket.on("raise_hand", () => handleHand(io, socket, true));
     socket.on("lower_hand", () => handleHand(io, socket, false));
+    socket.on("end_call", () => handleEndCall(io, socket));
+    socket.on("set_admission_mode", (payload) => handleSetAdmissionMode(io, socket, payload));
     socket.on("set_language", (_payload) => {
       // TODO (Week 4+): forward to the captions service via Redis.
     });

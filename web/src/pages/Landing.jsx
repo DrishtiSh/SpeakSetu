@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Captions,
   MessageSquareText,
@@ -16,8 +17,10 @@ import {
   X,
 } from "lucide-react";
 import Button from "../components/ui/Button.jsx";
+import Input from "../components/ui/Input.jsx";
 import Logo from "../components/Logo.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
+import { extractRoomId } from "../lib/rooms.js";
 
 const NAV_LINKS = [
   { href: "#features", label: "Features" },
@@ -70,20 +73,28 @@ const STEPS = [
 
 export default function Landing({ onGetStarted, onLogin }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [joinOpen, setJoinOpen] = useState(false);
 
   return (
     <div className="bg-ink-50 dark:bg-ink-950">
-      <Navbar onGetStarted={onGetStarted} onLogin={onLogin} menuOpen={menuOpen} setMenuOpen={setMenuOpen} />
-      <Hero onGetStarted={onGetStarted} />
+      <Navbar
+        onGetStarted={onGetStarted}
+        onLogin={onLogin}
+        onJoinCall={() => setJoinOpen(true)}
+        menuOpen={menuOpen}
+        setMenuOpen={setMenuOpen}
+      />
+      <Hero onGetStarted={onGetStarted} onJoinCall={() => setJoinOpen(true)} />
       <Features />
       <HowItWorks />
       <CtaBand onGetStarted={onGetStarted} />
       <Footer />
+      <JoinCallModal open={joinOpen} onClose={() => setJoinOpen(false)} />
     </div>
   );
 }
 
-function Navbar({ onGetStarted, onLogin, menuOpen, setMenuOpen }) {
+function Navbar({ onGetStarted, onLogin, onJoinCall, menuOpen, setMenuOpen }) {
   return (
     <header className="sticky top-0 z-30 border-b border-ink-100 bg-white/80 backdrop-blur dark:border-ink-800 dark:bg-ink-950/80">
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-6">
@@ -104,6 +115,9 @@ function Navbar({ onGetStarted, onLogin, menuOpen, setMenuOpen }) {
         <div className="flex items-center gap-2">
           <ThemeToggle />
           <div className="hidden items-center gap-3 md:flex">
+            <Button variant="ghost" size="sm" onClick={onJoinCall}>
+              Join a call
+            </Button>
             <Button variant="ghost" size="sm" onClick={onLogin}>
               Log in
             </Button>
@@ -139,6 +153,9 @@ function Navbar({ onGetStarted, onLogin, menuOpen, setMenuOpen }) {
             ))}
           </nav>
           <div className="mt-4 flex flex-col gap-2">
+            <Button variant="secondary" onClick={onJoinCall}>
+              Join a call
+            </Button>
             <Button variant="secondary" onClick={onLogin}>
               Log in
             </Button>
@@ -152,7 +169,7 @@ function Navbar({ onGetStarted, onLogin, menuOpen, setMenuOpen }) {
   );
 }
 
-function Hero({ onGetStarted }) {
+function Hero({ onGetStarted, onJoinCall }) {
   return (
     <section className="relative overflow-hidden">
       <div
@@ -191,6 +208,14 @@ function Hero({ onGetStarted }) {
               See how it works
             </Button>
           </div>
+
+          <button
+            type="button"
+            onClick={onJoinCall}
+            className="mt-4 text-sm font-medium text-ink-500 hover:text-brand-700 dark:text-ink-400 dark:hover:text-brand-400"
+          >
+            Have a call link? Join instead →
+          </button>
 
           <ul className="mt-10 flex flex-wrap gap-x-6 gap-y-3">
             {TRUST_ITEMS.map(({ icon: Icon, label }) => (
@@ -393,6 +418,65 @@ function CtaBand({ onGetStarted }) {
         </Button>
       </div>
     </section>
+  );
+}
+
+function JoinCallModal({ open, onClose }) {
+  const navigate = useNavigate();
+  const [value, setValue] = useState("");
+  const [error, setError] = useState(null);
+
+  if (!open) return null;
+
+  function handleSubmit(e) {
+    e.preventDefault();
+    const roomId = extractRoomId(value);
+    if (!roomId) {
+      setError("That doesn't look like a call link or code.");
+      return;
+    }
+    navigate(`/rooms/${roomId}/lobby`);
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink-950/60 px-4 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-popover animate-fade-in dark:bg-ink-900"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-semibold text-ink-900 dark:text-white">Join a call</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-400 hover:bg-ink-100 dark:hover:bg-ink-800"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+        <p className="mt-1 text-sm text-ink-500 dark:text-ink-400">
+          Paste the link someone shared with you, or enter the call code.
+        </p>
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+          <Input
+            autoFocus
+            placeholder="e.g. a shared call link or code"
+            value={value}
+            onChange={(e) => {
+              setValue(e.target.value);
+              setError(null);
+            }}
+          />
+          {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
+          <Button type="submit" className="w-full">
+            Join
+          </Button>
+        </form>
+      </div>
+    </div>
   );
 }
 

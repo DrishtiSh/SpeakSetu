@@ -15,13 +15,15 @@ CREATE TABLE users (
 );
 
 CREATE TABLE rooms (
-  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  host_id       UUID NOT NULL REFERENCES users(id),
-  title         TEXT NOT NULL,
-  livekit_room  TEXT UNIQUE NOT NULL,
-  status        TEXT NOT NULL DEFAULT 'waiting', -- 'waiting' | 'live' | 'ended'
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-  ended_at      TIMESTAMPTZ
+  id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  host_id            UUID NOT NULL REFERENCES users(id),
+  title              TEXT NOT NULL,
+  livekit_room       TEXT UNIQUE NOT NULL,
+  status             TEXT NOT NULL DEFAULT 'waiting', -- 'waiting' | 'live' | 'ended'
+  scheduled_for      TIMESTAMPTZ, -- null means "start now"
+  require_admission  BOOLEAN NOT NULL DEFAULT true, -- false: guests skip the lobby
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ended_at           TIMESTAMPTZ
 );
 
 CREATE TABLE room_participants (
@@ -32,6 +34,14 @@ CREATE TABLE room_participants (
   joined_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   left_at         TIMESTAMPTZ,
   PRIMARY KEY (room_id, user_id, joined_at)
+);
+
+CREATE TABLE room_invites (
+  room_id    UUID NOT NULL REFERENCES rooms(id),
+  user_id    UUID NOT NULL REFERENCES users(id),
+  invited_by UUID NOT NULL REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (room_id, user_id)
 );
 
 CREATE TABLE caption_segments (
@@ -65,5 +75,6 @@ CREATE TABLE summaries (
 );
 
 CREATE INDEX idx_room_participants_room ON room_participants(room_id);
+CREATE INDEX idx_room_invites_user ON room_invites(user_id);
 CREATE INDEX idx_caption_segments_room ON caption_segments(room_id, start_ms);
 CREATE INDEX idx_messages_room ON messages(room_id, created_at);
