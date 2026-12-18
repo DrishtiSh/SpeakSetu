@@ -3,13 +3,20 @@ import { useNavigate, useParams } from "react-router-dom";
 import {
   ControlBar,
   GridLayout,
+  FocusLayout,
+  FocusLayoutContainer,
+  CarouselLayout,
   LiveKitRoom,
   ParticipantTile,
   RoomAudioRenderer,
+  ConnectionQualityIndicator,
+  PreJoin,
   useConnectionState,
+  useLocalParticipant,
   useTracks,
 } from "@livekit/components-react";
 import { ConnectionState, Track } from "livekit-client";
+import { BackgroundBlur, supportsBackgroundProcessors } from "@livekit/track-processors";
 import {
   AlertTriangle,
   Loader2,
@@ -25,6 +32,18 @@ import {
   Users,
   UserCheck,
   UserX,
+  MicOff,
+  Smile,
+  Sparkles,
+  LayoutGrid,
+  Rows3,
+  PinOff,
+  WifiOff,
+  Crown,
+  ShieldCheck,
+  UserMinus,
+  UserCog,
+  Clock,
 } from "lucide-react";
 import "@livekit/components-styles";
 
@@ -37,6 +56,9 @@ import Logo from "../components/Logo.jsx";
 import Button from "../components/ui/Button.jsx";
 import Badge from "../components/ui/Badge.jsx";
 import CopyLinkButton from "../components/ui/CopyLinkButton.jsx";
+import ThemeToggle from "../components/ThemeToggle.jsx";
+
+const REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "👏", "🎉"];
 
 function getTabId() {
   let id = sessionStorage.getItem("speaksetu_tab_id");
@@ -57,6 +79,7 @@ export default function Call() {
 
   const [room, setRoom] = useState(null);
   const [connection, setConnection] = useState(null); // { token, url }
+  const [preflight, setPreflight] = useState(null); // { videoEnabled, audioEnabled, videoDeviceId, audioDeviceId }
   const [error, setError] = useState(null);
   const [connectRetryKey, setConnectRetryKey] = useState(0);
 
@@ -75,8 +98,16 @@ export default function Call() {
   const [participants, setParticipants] = useState([]);
   const [pendingRequests, setPendingRequests] = useState([]); // [{ userId, displayName }]
   const [requestsOpen, setRequestsOpen] = useState(false);
+  const [viewMode, setViewMode] = useState("grid"); // "grid" | "speaker"
+  const [pinnedIdentity, setPinnedIdentity] = useState(null);
+  const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
+  const [floatingReactions, setFloatingReactions] = useState([]);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const isHost = room && user && room.host_id === user.id;
+  const me = participants.find((p) => p.userId === user?.id);
+  const isCohost = me?.role === "cohost";
+  const canManage = isHost || isCohost;
   const shareLink = `${window.location.origin}/rooms/${roomId}/lobby`;
   usePageTitle(room?.title ?? "Call");
 
@@ -111,6 +142,12 @@ export default function Call() {
       }
     }
 
+    function flashToast(text) {
+      setToast(text);
+      announce(text);
+      setTimeout(() => setToast(null), 4000);
+    }
+
     const socket = connectSocket(token);
     socketRef.current = socket;
 
@@ -121,6 +158,10 @@ export default function Call() {
     socket.on("join_result", (result) => {
       if (result.status === "ended") {
         setError("This call has ended.");
+        return;
+      }
+      if (result.status === "cancelled") {
+        setError("This call was cancelled.");
         return;
       }
       if (result.status !== "admitted") {
@@ -147,6 +188,18 @@ export default function Call() {
 
     socket.on("admission_mode", ({ requireAdmission: value }) => setRequireAdmission(value));
     socket.on("call_ended", () => navigate("/?callEnded=1"));
+    socket.on("removed_from_call", () => setError("The host removed you from this call."));
+    socket.on("participant_muted", ({ userId: targetId }) => {
+      if (targetId === user?.id) flashToast("You were muted by the host");
+    });
+    socket.on("role_changed", ({ isCohost: granted }) => {
+      flashToast(granted ? "You're now a co-host" : "Your co-host access was removed");
+    });
+    socket.on("reaction", (r) => {
+      const id = `${Date.now()}-${Math.random()}`;
+      setFloatingReactions((prev) => [...prev, { id, emoji: r.emoji }]);
+      setTimeout(() => setFloatingReactions((prev) => prev.filter((x) => x.id !== id)), 1800);
+    });
 
     socket.on("lobby_request", (req) => {
       setPendingRequests((prev) => (prev.some((p) => p.userId === req.userId) ? prev : [...prev, req]));
@@ -164,9 +217,7 @@ export default function Call() {
       setRaisedHands((prev) => (prev.some((p) => p.userId === who.userId) ? prev : [...prev, who]));
       if (who.userId !== user?.id) {
         playChime();
-        setToast(`${who.displayName} raised their hand`);
-        announce(`${who.displayName} raised their hand`);
-        setTimeout(() => setToast(null), 4000);
+        flashToast(`${who.displayName} raised their hand`);
       }
     });
     socket.on("lower_hand", (who) => {
@@ -207,6 +258,29 @@ export default function Call() {
     setPendingRequests((prev) => prev.filter((p) => p.userId !== userId));
   }
 
+  function muteParticipant(userId) {
+    socketRef.current?.emit("mute_participant", { userId });
+  }
+
+  function removeParticipant(userId, displayName) {
+    if (window.confirm(`Remove ${displayName} from the call?`)) {
+      socketRef.current?.emit("remove_participant", { userId });
+    }
+  }
+
+  function setCohost(userId, grant) {
+    socketRef.current?.emit(grant ? "make_cohost" : "revoke_cohost", { userId });
+  }
+
+  function lowerAllHands() {
+    socketRef.current?.emit("lower_all_hands");
+  }
+
+  function sendReaction(emoji) {
+    socketRef.current?.emit("reaction", { emoji });
+    setReactionPickerOpen(false);
+  }
+
   function openPanel() {
     setPanelOpen(true);
     setUnread(0);
@@ -217,6 +291,11 @@ export default function Call() {
     setConnection(null);
     setConnectRetryKey((k) => k + 1);
     socketRef.current?.emit("join_room", { roomId });
+  }
+
+  function onTileClick(identity) {
+    setPinnedIdentity(identity);
+    setViewMode("speaker");
   }
 
   if (error) {
@@ -248,14 +327,34 @@ export default function Call() {
     );
   }
 
+  if (!preflight) {
+    return (
+      <PreJoinScreen
+        room={room}
+        user={user}
+        onSubmit={(choices) => setPreflight(choices)}
+        onCancel={() => navigate("/")}
+      />
+    );
+  }
+
   return (
     <LiveKitRoom
       key={connectRetryKey}
       token={connection.token}
       serverUrl={connection.url}
       connect
-      audio
-      video
+      audio={preflight.audioEnabled}
+      video={preflight.videoEnabled}
+      options={{
+        videoCaptureDefaults: preflight.videoDeviceId ? { deviceId: preflight.videoDeviceId } : undefined,
+        audioCaptureDefaults: {
+          deviceId: preflight.audioDeviceId || undefined,
+          noiseSuppression: true,
+          echoCancellation: true,
+          autoGainControl: true,
+        },
+      }}
       data-lk-theme="default"
       style={{ height: "100vh" }}
       className="relative bg-ink-950"
@@ -267,14 +366,32 @@ export default function Call() {
       </div>
 
       <ConnectionWatchdog onStuck={() => setError("This is taking longer than usual. Check your connection and try again.")} />
+      <ReconnectingBanner />
+      <KeyboardShortcuts onToggleHand={toggleHand} onOpenChat={openPanel} onToggleShortcuts={() => setShortcutsOpen((v) => !v)} />
+      <MutedTalkingWarning onWarn={() => setToast("You're talking, but you're muted")} />
 
-      <div className="flex items-center justify-between border-b border-white/10 bg-ink-950 px-4 py-3">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-ink-950 px-4 py-3">
+        <div className="flex min-w-0 items-center gap-3">
           <Logo tone="inverted" />
           <span className="h-5 w-px bg-white/10" aria-hidden="true" />
           <h1 className="truncate font-medium text-white">{room?.title}</h1>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs text-ink-400">
+            <Clock className="h-3 w-3" aria-hidden="true" />
+            <CallTimer />
+          </span>
+          <ConnectionQualityIndicator className="text-white" />
+          {viewMode === "speaker" && pinnedIdentity && (
+            <button
+              type="button"
+              onClick={() => setPinnedIdentity(null)}
+              className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/20"
+            >
+              <PinOff className="h-3 w-3" aria-hidden="true" />
+              Unpin
+            </button>
+          )}
           {isHost && (
             <button
               type="button"
@@ -294,10 +411,10 @@ export default function Call() {
         </div>
       </div>
 
-      <CallLayout />
+      <CallLayout viewMode={viewMode} pinnedIdentity={pinnedIdentity} onTileClick={onTileClick} />
 
       <div className="flex flex-wrap items-center justify-center gap-3 border-t border-white/10 bg-ink-950 py-2">
-        <ControlBar controls={{ chat: false, screenShare: false, settings: false }} />
+        <ControlBar controls={{ chat: false, screenShare: true, settings: true }} />
         <button
           type="button"
           onClick={toggleHand}
@@ -310,6 +427,29 @@ export default function Call() {
         >
           <Hand className="h-4 w-4" aria-hidden="true" />
         </button>
+        <button
+          type="button"
+          onClick={() => setViewMode((v) => (v === "grid" ? "speaker" : "grid"))}
+          aria-pressed={viewMode === "speaker"}
+          aria-label={viewMode === "grid" ? "Switch to speaker view" : "Switch to grid view"}
+          title={viewMode === "grid" ? "Speaker view" : "Grid view"}
+          className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
+        >
+          {viewMode === "grid" ? <Rows3 className="h-4 w-4" aria-hidden="true" /> : <LayoutGrid className="h-4 w-4" aria-hidden="true" />}
+        </button>
+        <BackgroundBlurToggle />
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setReactionPickerOpen((v) => !v)}
+            aria-label="Send a reaction"
+            aria-expanded={reactionPickerOpen}
+            title="Reactions"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
+          >
+            <Smile className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
         <button
           type="button"
           onClick={openPanel}
@@ -386,6 +526,30 @@ export default function Call() {
         </div>
       )}
 
+      {reactionPickerOpen && (
+        <div className="absolute bottom-20 left-1/2 z-30 flex -translate-x-1/2 gap-1 rounded-full bg-ink-900 p-2 shadow-popover ring-1 ring-white/10 animate-fade-in">
+          {REACTION_EMOJIS.map((emoji) => (
+            <button
+              key={emoji}
+              type="button"
+              onClick={() => sendReaction(emoji)}
+              aria-label={`Send ${emoji} reaction`}
+              className="flex h-9 w-9 items-center justify-center rounded-full text-lg hover:bg-white/10"
+            >
+              {emoji}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-28 flex flex-col items-center gap-1">
+        {floatingReactions.map((r) => (
+          <span key={r.id} className="animate-rise-fade text-3xl">
+            {r.emoji}
+          </span>
+        ))}
+      </div>
+
       {detailsOpen && (
         <FloatingPanel title="Call details" onClose={() => setDetailsOpen(false)} labelledBy="call-details-title">
           <p className="mt-1 truncate text-sm text-ink-400">{room?.title}</p>
@@ -398,20 +562,75 @@ export default function Call() {
 
       {participantsOpen && (
         <FloatingPanel title={`Participants (${participants.length})`} onClose={() => setParticipantsOpen(false)}>
-          {participants.length === 0 ? (
-            <p className="mt-2 text-sm text-ink-400">No one else is here yet.</p>
-          ) : (
-            <ul className="mt-2 space-y-2">
-              {participants.map((p) => (
-                <li key={p.userId} className="flex items-center justify-between text-sm text-ink-100">
-                  <span className="truncate">{p.displayName}</span>
-                  {p.role === "host" && (
-                    <span className="shrink-0 rounded-full bg-white/10 px-2 py-0.5 text-xs text-ink-300">Host</span>
+          {canManage && raisedHands.length > 0 && (
+            <button
+              type="button"
+              onClick={lowerAllHands}
+              className="mb-3 inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-white hover:bg-white/20"
+            >
+              <Hand className="h-3 w-3" aria-hidden="true" />
+              Lower all hands
+            </button>
+          )}
+          <ul className="mt-2 space-y-2">
+            {participants.map((p) => {
+              const isSelf = p.userId === user?.id;
+              const isRoomHost = room && p.userId === room.host_id;
+              return (
+                <li key={p.userId} className="flex items-center justify-between gap-2 text-sm text-ink-100">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate">{p.displayName}</span>
+                    {isSelf && <span className="shrink-0 text-xs text-ink-400">(you)</span>}
+                    {p.role === "host" && (
+                      <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-xs text-ink-300">
+                        <Crown className="h-3 w-3" aria-hidden="true" />
+                        Host
+                      </span>
+                    )}
+                    {p.role === "cohost" && (
+                      <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-xs text-ink-300">
+                        <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                        Co-host
+                      </span>
+                    )}
+                  </span>
+                  {canManage && !isSelf && !isRoomHost && (
+                    <span className="flex shrink-0 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => muteParticipant(p.userId)}
+                        title="Mute"
+                        aria-label={`Mute ${p.displayName}`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-white/10 text-ink-300 hover:bg-white/20 hover:text-white"
+                      >
+                        <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                      {isHost && (
+                        <button
+                          type="button"
+                          onClick={() => setCohost(p.userId, p.role !== "cohost")}
+                          title={p.role === "cohost" ? "Remove co-host" : "Make co-host"}
+                          aria-label={p.role === "cohost" ? `Remove ${p.displayName} as co-host` : `Make ${p.displayName} a co-host`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-white/10 text-ink-300 hover:bg-white/20 hover:text-white"
+                        >
+                          <UserCog className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => removeParticipant(p.userId, p.displayName)}
+                        title="Remove"
+                        aria-label={`Remove ${p.displayName}`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-white/10 text-ink-300 hover:bg-rose-500/20 hover:text-rose-400"
+                      >
+                        <UserMinus className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </span>
                   )}
                 </li>
-              ))}
-            </ul>
-          )}
+              );
+            })}
+          </ul>
         </FloatingPanel>
       )}
 
@@ -448,6 +667,18 @@ export default function Call() {
               ))}
             </ul>
           )}
+        </FloatingPanel>
+      )}
+
+      {shortcutsOpen && (
+        <FloatingPanel title="Keyboard shortcuts" onClose={() => setShortcutsOpen(false)}>
+          <ul className="mt-2 space-y-1.5 text-sm text-ink-200">
+            <li className="flex justify-between"><span>Mute / unmute</span><kbd className="rounded bg-white/10 px-1.5 py-0.5 text-xs">M</kbd></li>
+            <li className="flex justify-between"><span>Camera on / off</span><kbd className="rounded bg-white/10 px-1.5 py-0.5 text-xs">V</kbd></li>
+            <li className="flex justify-between"><span>Raise / lower hand</span><kbd className="rounded bg-white/10 px-1.5 py-0.5 text-xs">H</kbd></li>
+            <li className="flex justify-between"><span>Open chat</span><kbd className="rounded bg-white/10 px-1.5 py-0.5 text-xs">C</kbd></li>
+            <li className="flex justify-between"><span>This list</span><kbd className="rounded bg-white/10 px-1.5 py-0.5 text-xs">?</kbd></li>
+          </ul>
         </FloatingPanel>
       )}
 
@@ -492,6 +723,34 @@ export default function Call() {
   );
 }
 
+// The prefab camera/mic preview + device picker, shown once the person has
+// been admitted and a token issued but before they actually enter the room —
+// independent of LiveKitRoom, so it needs no connection of its own.
+function PreJoinScreen({ room, user, onSubmit, onCancel }) {
+  return (
+    <main data-lk-theme="default" className="flex min-h-screen flex-col items-center justify-center bg-ink-950 px-6 py-10">
+      <div className="mb-6 flex w-full max-w-lg items-center justify-between">
+        <Logo tone="inverted" />
+        <ThemeToggle />
+      </div>
+      {room?.title && <p className="mb-4 text-center text-sm text-ink-400">Joining "{room.title}"</p>}
+      <div className="w-full max-w-lg overflow-hidden rounded-2xl ring-1 ring-white/10">
+        <PreJoin
+          defaults={{ username: user?.display_name ?? "", videoEnabled: true, audioEnabled: true }}
+          onSubmit={onSubmit}
+          joinLabel="Join call"
+          micLabel="Microphone"
+          camLabel="Camera"
+          userLabel="Your name"
+        />
+      </div>
+      <button type="button" onClick={onCancel} className="mt-4 text-sm font-medium text-ink-400 hover:text-white">
+        Cancel
+      </button>
+    </main>
+  );
+}
+
 // Watches LiveKit's own connection state; if it's stuck mid-connect for too
 // long (bad server URL, firewall, LiveKit down), surfaces that instead of
 // leaving the page looking frozen forever.
@@ -504,6 +763,179 @@ function ConnectionWatchdog({ onStuck, timeoutMs = 15000 }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
   return null;
+}
+
+function ReconnectingBanner() {
+  const state = useConnectionState();
+  if (state !== ConnectionState.Reconnecting) return null;
+  return (
+    <div className="absolute inset-x-0 top-0 z-50 flex items-center justify-center gap-2 bg-amber-500 py-1.5 text-sm font-medium text-ink-950">
+      <WifiOff className="h-4 w-4" aria-hidden="true" />
+      Reconnecting…
+    </div>
+  );
+}
+
+function CallTimer() {
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    const start = Date.now();
+    const id = setInterval(() => setElapsed(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const h = Math.floor(elapsed / 3600);
+  const m = Math.floor((elapsed % 3600) / 60);
+  const s = elapsed % 60;
+  const text = h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
+  return <span>{text}</span>;
+}
+
+// Independent of LiveKit's own mic-mute state on purpose: it watches the raw
+// microphone signal so it still works even though a muted published track
+// stops carrying audio.
+function MutedTalkingWarning({ onWarn }) {
+  const { isMicrophoneEnabled } = useLocalParticipant();
+  const mutedRef = useRef(!isMicrophoneEnabled);
+  const lastWarnRef = useRef(0);
+
+  useEffect(() => {
+    mutedRef.current = !isMicrophoneEnabled;
+  }, [isMicrophoneEnabled]);
+
+  useEffect(() => {
+    let stream;
+    let audioCtx;
+    let raf;
+    let cancelled = false;
+
+    navigator.mediaDevices
+      ?.getUserMedia({ audio: true })
+      .then((s) => {
+        if (cancelled) {
+          s.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        stream = s;
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const source = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+        const data = new Uint8Array(analyser.frequencyBinCount);
+
+        function tick() {
+          analyser.getByteFrequencyData(data);
+          const avg = data.reduce((a, b) => a + b, 0) / data.length;
+          if (mutedRef.current && avg > 18) {
+            const now = Date.now();
+            if (now - lastWarnRef.current > 6000) {
+              lastWarnRef.current = now;
+              onWarn();
+            }
+          }
+          raf = requestAnimationFrame(tick);
+        }
+        tick();
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (raf) cancelAnimationFrame(raf);
+      audioCtx?.close();
+      stream?.getTracks().forEach((t) => t.stop());
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return null;
+}
+
+function KeyboardShortcuts({ onToggleHand, onOpenChat, onToggleShortcuts }) {
+  const { localParticipant, isMicrophoneEnabled, isCameraEnabled } = useLocalParticipant();
+
+  useEffect(() => {
+    function onKeyDown(e) {
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || document.activeElement?.isContentEditable) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      switch (e.key) {
+        case "m":
+        case "M":
+          localParticipant.setMicrophoneEnabled(!isMicrophoneEnabled);
+          break;
+        case "v":
+        case "V":
+          localParticipant.setCameraEnabled(!isCameraEnabled);
+          break;
+        case "h":
+        case "H":
+          onToggleHand();
+          break;
+        case "c":
+        case "C":
+          onOpenChat();
+          break;
+        case "?":
+          onToggleShortcuts();
+          break;
+        default:
+          break;
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [localParticipant, isMicrophoneEnabled, isCameraEnabled, onToggleHand, onOpenChat, onToggleShortcuts]);
+
+  return null;
+}
+
+function BackgroundBlurToggle() {
+  const { localParticipant, isCameraEnabled } = useLocalParticipant();
+  const [on, setOn] = useState(false);
+  const processorRef = useRef(null);
+
+  let supported = false;
+  try {
+    supported = supportsBackgroundProcessors();
+  } catch {
+    supported = false;
+  }
+  if (!supported) return null;
+
+  async function toggle() {
+    const pub = localParticipant.getTrackPublication(Track.Source.Camera);
+    const track = pub?.track;
+    if (!track) return;
+    try {
+      if (on) {
+        await track.stopProcessor();
+        setOn(false);
+      } else {
+        if (!processorRef.current) processorRef.current = BackgroundBlur(10);
+        await track.setProcessor(processorRef.current);
+        setOn(true);
+      }
+    } catch {
+      // Not supported in this browser (e.g. no WebGL2) — leave it off.
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={toggle}
+      disabled={!isCameraEnabled}
+      aria-pressed={on}
+      aria-label={on ? "Turn off background blur" : "Blur your background"}
+      title={!isCameraEnabled ? "Turn on your camera to use background blur" : on ? "Turn off background blur" : "Blur your background"}
+      className={`inline-flex h-9 w-9 items-center justify-center rounded-full transition-colors disabled:opacity-40 disabled:pointer-events-none ${
+        on ? "bg-brand-600 text-white" : "bg-white/10 text-white hover:bg-white/20"
+      }`}
+    >
+      <Sparkles className="h-4 w-4" aria-hidden="true" />
+    </button>
+  );
 }
 
 // Escape-to-close + a basic focus trap for anything that blocks the rest of
@@ -573,7 +1005,7 @@ function FloatingPanel({ title, onClose, labelledBy, children }) {
     <div
       role="region"
       aria-labelledby={titleId}
-      className="absolute bottom-20 left-1/2 z-30 w-full max-w-sm -translate-x-1/2 rounded-2xl bg-ink-900 p-5 shadow-popover ring-1 ring-white/10 animate-fade-in"
+      className="absolute bottom-20 left-1/2 z-30 w-full max-w-sm -translate-x-1/2 rounded-2xl bg-ink-900 p-5 shadow-popover ring-1 ring-white/10 animate-fade-in max-h-[70vh] overflow-y-auto"
     >
       <div className="flex items-center justify-between">
         <h2 id={titleId} className="font-medium text-white">
@@ -593,14 +1025,36 @@ function FloatingPanel({ title, onClose, labelledBy, children }) {
   );
 }
 
-function CallLayout() {
+function CallLayout({ viewMode, pinnedIdentity, onTileClick }) {
   // One tile per participant's camera, with a placeholder tile for anyone
   // whose camera is off — not one tile per track (which would also add a
   // tile for each audio-only microphone track).
   const tracks = useTracks([{ source: Track.Source.Camera, withPlaceholder: true }]);
+  const height = "calc(100vh - 128px)";
+
+  function handleClick(evt) {
+    if (evt?.participant?.identity) onTileClick(evt.participant.identity);
+  }
+
+  if (viewMode === "speaker" && tracks.length > 0) {
+    const focusTrack =
+      (pinnedIdentity && tracks.find((t) => t.participant.identity === pinnedIdentity)) ||
+      tracks.find((t) => t.participant.isSpeaking) ||
+      tracks[0];
+    const rest = tracks.filter((t) => t !== focusTrack);
+    return (
+      <FocusLayoutContainer style={{ height }}>
+        <CarouselLayout tracks={rest}>
+          <ParticipantTile onParticipantClick={handleClick} />
+        </CarouselLayout>
+        <FocusLayout trackRef={focusTrack} />
+      </FocusLayoutContainer>
+    );
+  }
+
   return (
-    <GridLayout tracks={tracks} style={{ height: "calc(100vh - 128px)" }}>
-      <ParticipantTile />
+    <GridLayout tracks={tracks} style={{ height }}>
+      <ParticipantTile onParticipantClick={handleClick} />
     </GridLayout>
   );
 }

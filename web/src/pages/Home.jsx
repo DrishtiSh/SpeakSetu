@@ -1,8 +1,29 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import { Mail, Lock, User, LogOut, Plus, Video, ArrowLeft, LogIn, X, Eye, EyeOff, CalendarClock } from "lucide-react";
-import { login, register, logout, getUser } from "../lib/auth.js";
+import {
+  Mail,
+  Lock,
+  User,
+  LogOut,
+  Plus,
+  Video,
+  ArrowLeft,
+  LogIn,
+  X,
+  Eye,
+  EyeOff,
+  CalendarClock,
+  Pencil,
+  Trash2,
+  Download,
+  Bell,
+  Settings,
+  KeyRound,
+} from "lucide-react";
+import { login, register, logout, getUser, getToken, forgotPassword, resetPassword } from "../lib/auth.js";
 import { apiFetch } from "../lib/api.js";
+import { connectSocket } from "../lib/socket.js";
+import { downloadIcs } from "../lib/ics.js";
 import Button from "../components/ui/Button.jsx";
 import Input from "../components/ui/Input.jsx";
 import Select from "../components/ui/Select.jsx";
@@ -21,6 +42,7 @@ export default function Home() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const next = params.get("next");
+  const resetToken = params.get("reset");
   const [callEndedBanner, setCallEndedBanner] = useState(Boolean(params.get("callEnded")));
   const [sessionExpiredBanner, setSessionExpiredBanner] = useState(Boolean(params.get("sessionExpired")));
 
@@ -28,6 +50,10 @@ export default function Home() {
   // marketing page entirely and goes straight to logging back in.
   const [screen, setScreen] = useState(next || sessionExpiredBanner ? "auth" : "landing");
   const [authMode, setAuthMode] = useState("login");
+
+  if (resetToken) {
+    return <ResetPasswordScreen token={resetToken} onDone={() => navigate("/")} />;
+  }
 
   function handleAuthed(authedUser) {
     setUser(authedUser);
@@ -93,6 +119,7 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
   usePageTitle(mode === "login" ? "Log in" : "Create account");
 
   async function handleSubmit(e) {
@@ -171,16 +198,21 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
           </div>
 
           <h2 className="text-xl font-semibold text-ink-900 dark:text-white">
-            {mode === "login" ? "Welcome back" : "Create your account"}
+            {forgotOpen ? "Reset your password" : mode === "login" ? "Welcome back" : "Create your account"}
           </h2>
           <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">
-            {next
+            {forgotOpen
+              ? "Enter your email and we'll send you a link to reset it."
+              : next
               ? "Log in to join the call you opened."
               : mode === "login"
               ? "Log in to start or join a call."
               : "Set up captions and typed speech for your calls."}
           </p>
 
+          {forgotOpen ? (
+            <ForgotPasswordForm onBack={() => setForgotOpen(false)} />
+          ) : (
           <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
             <Input
               label="Email"
@@ -203,6 +235,15 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
               value={form.password}
               onChange={(e) => setForm({ ...form, password: e.target.value })}
             />
+            {mode === "login" && (
+              <button
+                type="button"
+                onClick={() => setForgotOpen(true)}
+                className="-mt-2 block text-sm font-medium text-ink-500 hover:text-brand-700 dark:text-ink-400 dark:hover:text-brand-400"
+              >
+                Forgot password?
+              </button>
+            )}
 
             {mode === "register" && (
               <>
@@ -249,26 +290,173 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
               {mode === "login" ? "Log in" : "Create account"}
             </Button>
           </form>
+          )}
 
-          <button
-            type="button"
-            className="mt-5 w-full rounded-lg py-1 text-center text-sm text-ink-600 hover:text-brand-700 dark:text-ink-400 dark:hover:text-brand-400"
-            onClick={() => setMode(mode === "login" ? "register" : "login")}
-          >
-            {mode === "login" ? (
-              <>
-                Need an account?{" "}
-                <span className="font-medium text-brand-600 dark:text-brand-400">Register</span>
-              </>
-            ) : (
-              <>
-                Have an account?{" "}
-                <span className="font-medium text-brand-600 dark:text-brand-400">Log in</span>
-              </>
-            )}
-          </button>
+          {!forgotOpen && (
+            <button
+              type="button"
+              className="mt-5 w-full rounded-lg py-1 text-center text-sm text-ink-600 hover:text-brand-700 dark:text-ink-400 dark:hover:text-brand-400"
+              onClick={() => setMode(mode === "login" ? "register" : "login")}
+            >
+              {mode === "login" ? (
+                <>
+                  Need an account?{" "}
+                  <span className="font-medium text-brand-600 dark:text-brand-400">Register</span>
+                </>
+              ) : (
+                <>
+                  Have an account?{" "}
+                  <span className="font-medium text-brand-600 dark:text-brand-400">Log in</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
       </div>
+    </main>
+  );
+}
+
+function ForgotPasswordForm({ onBack }) {
+  const [email, setEmail] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [sent, setSent] = useState(false);
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setLoading(true);
+    try {
+      await forgotPassword(email);
+    } finally {
+      // Always show the same confirmation, whether or not the account
+      // exists — the backend deliberately gives no signal either way.
+      setLoading(false);
+      setSent(true);
+    }
+  }
+
+  if (sent) {
+    return (
+      <div className="mt-6 space-y-4">
+        <p className="rounded-lg bg-brand-50 px-3 py-2 text-sm text-brand-700 dark:bg-brand-500/10 dark:text-brand-300">
+          If an account exists for that email, a reset link is on its way.
+        </p>
+        <Button variant="secondary" className="w-full" onClick={onBack}>
+          Back to log in
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
+      <Input
+        label="Email"
+        type="email"
+        autoComplete="email"
+        required
+        icon={Mail}
+        placeholder="you@example.com"
+        value={email}
+        onChange={(e) => setEmail(e.target.value)}
+      />
+      <Button type="submit" size="lg" loading={loading} className="w-full">
+        Send reset link
+      </Button>
+      <button
+        type="button"
+        onClick={onBack}
+        className="w-full text-center text-sm font-medium text-ink-600 hover:text-brand-700 dark:text-ink-400 dark:hover:text-brand-400"
+      >
+        Back to log in
+      </button>
+    </form>
+  );
+}
+
+function ResetPasswordScreen({ token, onDone }) {
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [done, setDone] = useState(false);
+  usePageTitle("Reset password");
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setError(null);
+    if (password !== confirmPassword) {
+      setError("Those passwords don't match.");
+      return;
+    }
+    setLoading(true);
+    try {
+      await resetPassword(token, password);
+      setDone(true);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const toggle = (
+    <button
+      type="button"
+      tabIndex={-1}
+      onClick={() => setShowPassword((v) => !v)}
+      className="text-ink-400 hover:text-ink-600 dark:hover:text-ink-200"
+      aria-label={showPassword ? "Hide password" : "Show password"}
+    >
+      {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+    </button>
+  );
+
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-ink-50 px-6 dark:bg-ink-950">
+      <Card className="w-full max-w-sm p-8">
+        <div className="mb-6 flex items-center justify-between">
+          <Logo hindi />
+          <ThemeToggle />
+        </div>
+        <h1 className="text-xl font-semibold text-ink-900 dark:text-white">Set a new password</h1>
+        {done ? (
+          <>
+            <p className="mt-2 text-sm text-ink-600 dark:text-ink-400">Your password has been changed.</p>
+            <Button className="mt-5 w-full" onClick={onDone}>
+              Log in
+            </Button>
+          </>
+        ) : (
+          <form onSubmit={handleSubmit} className="mt-5 space-y-4" noValidate>
+            <Input
+              label="New password"
+              type={showPassword ? "text" : "password"}
+              autoComplete="new-password"
+              required
+              icon={KeyRound}
+              trailing={toggle}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <Input
+              label="Confirm new password"
+              type={showPassword ? "text" : "password"}
+              autoComplete="new-password"
+              required
+              icon={KeyRound}
+              trailing={toggle}
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+            />
+            {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
+            <Button type="submit" loading={loading} className="w-full">
+              Reset password
+            </Button>
+          </form>
+        )}
+      </Card>
     </main>
   );
 }
@@ -278,6 +466,8 @@ function Dashboard({ user, onLogout }) {
   const [error, setError] = useState(null);
   const [joinValue, setJoinValue] = useState("");
   const [joinError, setJoinError] = useState(null);
+  const [inviteToast, setInviteToast] = useState(null);
+  const [editingRoom, setEditingRoom] = useState(null);
   const navigate = useNavigate();
   usePageTitle("Dashboard");
 
@@ -287,9 +477,34 @@ function Dashboard({ user, onLogout }) {
 
   useEffect(refreshRooms, []);
 
+  // Live "you've been invited" push — a plain socket connection that never
+  // calls join_room, just sits in this user's personal notification room.
+  useEffect(() => {
+    const token = getToken();
+    if (!token) return undefined;
+    const socket = connectSocket(token);
+    socket.on("invited", ({ title, hostDisplayName }) => {
+      setInviteToast(`${hostDisplayName} invited you to "${title}"`);
+      refreshRooms();
+      setTimeout(() => setInviteToast(null), 6000);
+    });
+    socket.connect();
+    return () => socket.disconnect();
+  }, []);
+
   async function handleLogout() {
     await logout();
     onLogout();
+  }
+
+  async function cancelRoom(room) {
+    if (!window.confirm(`Cancel "${room.title}"? This can't be undone.`)) return;
+    try {
+      await apiFetch(`/api/rooms/${room.id}`, { method: "DELETE" });
+      refreshRooms();
+    } catch (err) {
+      setError(err.message);
+    }
   }
 
   function handleJoinCall(e) {
@@ -311,6 +526,12 @@ function Dashboard({ user, onLogout }) {
             <span className="hidden text-sm text-ink-600 dark:text-ink-400 sm:inline">
               Signed in as <span className="font-medium text-ink-800 dark:text-ink-200">{user.display_name}</span>
             </span>
+            {!user.is_guest && (
+              <Button variant="ghost" size="sm" href="/account">
+                <Settings className="h-4 w-4" aria-hidden="true" />
+                Account
+              </Button>
+            )}
             <ThemeToggle />
             <Button variant="ghost" size="sm" onClick={handleLogout}>
               <LogOut className="h-4 w-4" aria-hidden="true" />
@@ -319,6 +540,19 @@ function Dashboard({ user, onLogout }) {
           </div>
         </div>
       </header>
+
+      {inviteToast && (
+        <div className="mx-auto mt-4 flex max-w-6xl items-center gap-2 px-6">
+          <p className="flex flex-1 items-center gap-2 rounded-lg bg-brand-50 px-3 py-2 text-sm text-brand-700 dark:bg-brand-500/10 dark:text-brand-300">
+            <Bell className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {inviteToast}
+          </p>
+        </div>
+      )}
+
+      {editingRoom && (
+        <EditRoomModal room={editingRoom} onClose={() => setEditingRoom(null)} onSaved={() => { setEditingRoom(null); refreshRooms(); }} />
+      )}
 
       <div className="mx-auto grid max-w-6xl gap-8 px-6 py-10 lg:grid-cols-3">
         <div className="space-y-8 lg:col-span-2">
@@ -385,12 +619,35 @@ function Dashboard({ user, onLogout }) {
                             ` · ${new Date(room.scheduled_for).toLocaleString([], {
                               dateStyle: "medium",
                               timeStyle: "short",
+                              timeZoneName: "short",
                             })}`}
                         </span>
                       </div>
                     </Link>
                     <div className="flex shrink-0 items-center gap-2">
                       <Badge status={room.status}>{room.status}</Badge>
+                      {room.is_host && room.status === "waiting" && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setEditingRoom(room)}
+                            aria-label={`Edit ${room.title}`}
+                            title="Edit"
+                            className="rounded-full p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700 dark:hover:bg-ink-700 dark:hover:text-white"
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => cancelRoom(room)}
+                            aria-label={`Cancel ${room.title}`}
+                            title="Cancel"
+                            className="rounded-full p-1.5 text-ink-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/10 dark:hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </>
+                      )}
                       <CopyLinkButton
                         link={`${window.location.origin}/rooms/${room.id}/lobby`}
                         iconClassName="h-3.5 w-3.5"
@@ -435,17 +692,38 @@ function UpcomingCalls({ rooms }) {
                   <p className="truncate font-medium text-ink-800 dark:text-ink-100">{room.title}</p>
                   <p className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-600 dark:text-ink-400">
                     <CalendarClock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    {new Date(room.scheduled_for).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
+                    {new Date(room.scheduled_for).toLocaleString([], {
+                      dateStyle: "medium",
+                      timeStyle: "short",
+                      timeZoneName: "short",
+                    })}
                   </p>
                   <p className="mt-0.5 text-xs text-ink-400 dark:text-ink-600">
                     {room.is_host ? "Hosted by you" : `Invited by ${room.host_display_name}`}
                   </p>
                 </div>
-                <CopyLinkButton
-                  link={`${window.location.origin}/rooms/${room.id}/lobby`}
-                  iconClassName="h-3.5 w-3.5"
-                  className="shrink-0 rounded-full p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700 dark:hover:bg-ink-700 dark:hover:text-white"
-                />
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadIcs({
+                        title: room.title,
+                        start: room.scheduled_for,
+                        url: `${window.location.origin}/rooms/${room.id}/lobby`,
+                      })
+                    }
+                    aria-label={`Add ${room.title} to your calendar`}
+                    title="Add to calendar"
+                    className="rounded-full p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700 dark:hover:bg-ink-700 dark:hover:text-white"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <CopyLinkButton
+                    link={`${window.location.origin}/rooms/${room.id}/lobby`}
+                    iconClassName="h-3.5 w-3.5"
+                    className="rounded-full p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700 dark:hover:bg-ink-700 dark:hover:text-white"
+                  />
+                </div>
               </div>
               <Link
                 to={`/rooms/${room.id}/lobby`}
@@ -458,6 +736,92 @@ function UpcomingCalls({ rooms }) {
         </div>
       )}
     </aside>
+  );
+}
+
+function toDateInputValue(iso) {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function toTimeInputValue(iso) {
+  const d = new Date(iso);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function EditRoomModal({ room, onClose, onSaved }) {
+  const [title, setTitle] = useState(room.title);
+  const [scheduledDate, setScheduledDate] = useState(room.scheduled_for ? toDateInputValue(room.scheduled_for) : "");
+  const [scheduledTime, setScheduledTime] = useState(room.scheduled_for ? toTimeInputValue(room.scheduled_for) : "");
+  const [requireAdmission, setRequireAdmission] = useState(room.require_admission);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setError(null);
+    setSaving(true);
+    try {
+      const scheduledFor =
+        scheduledDate && scheduledTime ? new Date(`${scheduledDate}T${scheduledTime}`).toISOString() : null;
+      await apiFetch(`/api/rooms/${room.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ title, scheduledFor, requireAdmission }),
+      });
+      onSaved();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const today = toDateInputValue(new Date().toISOString());
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink-950/60 px-6" onClick={onClose}>
+      <Card className="w-full max-w-sm p-6" onClick={(e) => e.stopPropagation()}>
+        <h2 className="font-semibold text-ink-900 dark:text-white">Edit call</h2>
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+          <Input label="Title" required value={title} onChange={(e) => setTitle(e.target.value)} />
+          <Input
+            label="Date"
+            type="date"
+            min={today}
+            value={scheduledDate}
+            onChange={(e) => setScheduledDate(e.target.value)}
+          />
+          <Input label="Time" type="time" value={scheduledTime} onChange={(e) => setScheduledTime(e.target.value)} />
+          <label className="flex items-center justify-between rounded-lg border border-ink-200 px-3 py-2 text-sm dark:border-ink-700">
+            <span className="text-ink-600 dark:text-ink-300">Let me admit guests one by one</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={requireAdmission}
+              onClick={() => setRequireAdmission((v) => !v)}
+              className={`h-5 w-9 shrink-0 rounded-full transition-colors ${
+                requireAdmission ? "bg-brand-600" : "bg-ink-200 dark:bg-ink-700"
+              }`}
+            >
+              <span
+                className={`block h-4 w-4 translate-x-0.5 rounded-full bg-white transition-transform ${
+                  requireAdmission ? "translate-x-[1.125rem]" : ""
+                }`}
+              />
+            </button>
+          </label>
+          {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
+          <div className="flex gap-3 pt-1">
+            <Button type="button" variant="secondary" className="flex-1" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={saving} className="flex-1">
+              Save
+            </Button>
+          </div>
+        </form>
+      </Card>
+    </div>
   );
 }
 
@@ -528,7 +892,11 @@ function StartCallCard({ onCreated }) {
         {createdRoom.scheduled_for && (
           <p className="mt-2 text-xs text-ink-600 dark:text-ink-400">
             Scheduled for{" "}
-            {new Date(createdRoom.scheduled_for).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
+            {new Date(createdRoom.scheduled_for).toLocaleString([], {
+              dateStyle: "medium",
+              timeStyle: "short",
+              timeZoneName: "short",
+            })}
           </p>
         )}
         {invited.length > 0 && (
@@ -594,6 +962,7 @@ function StartCallCard({ onCreated }) {
               label="Date"
               type="date"
               required
+              min={new Date().toISOString().slice(0, 10)}
               value={scheduledDate}
               onChange={(e) => setScheduledDate(e.target.value)}
             />

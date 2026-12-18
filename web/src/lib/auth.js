@@ -18,6 +18,25 @@ export async function login({ email, password }) {
   return data;
 }
 
+// Join without creating an account: a throwaway identity good for this
+// browser only, scoped to whatever call the person follows a link into.
+export async function joinAsGuest(displayName) {
+  const data = await apiFetch("/api/auth/guest", {
+    method: "POST",
+    body: JSON.stringify({ displayName }),
+  });
+  store(data);
+  return data;
+}
+
+export async function forgotPassword(email) {
+  return apiFetch("/api/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) });
+}
+
+export async function resetPassword(token, password) {
+  return apiFetch("/api/auth/reset-password", { method: "POST", body: JSON.stringify({ token, password }) });
+}
+
 export async function logout() {
   if (getToken()) {
     // best-effort: clear local state regardless of whether this succeeds

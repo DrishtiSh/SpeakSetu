@@ -5,6 +5,7 @@ import { AccessToken } from "livekit-server-sdk";
 import { pool } from "../db/pool.js";
 import { requireAuth } from "../auth.js";
 import { isUuid } from "../lib/validate.js";
+import { getIo } from "../io.js";
 
 export const roomsRouter = Router();
 roomsRouter.use(requireAuth);
@@ -26,8 +27,10 @@ roomsRouter.post("/", async (req, res) => {
   if (title.trim().length > 200) {
     return res.status(400).json({ error: "title is too long" });
   }
-  if (scheduledFor != null && Number.isNaN(Date.parse(scheduledFor))) {
-    return res.status(400).json({ error: "scheduledFor must be a valid date" });
+  if (scheduledFor != null) {
+    const when = Date.parse(scheduledFor);
+    if (Number.isNaN(when)) return res.status(400).json({ error: "scheduledFor must be a valid date" });
+    if (when < Date.now() - 60_000) return res.status(400).json({ error: "scheduledFor can't be in the past" });
   }
 
   const livekitRoom = `room-${crypto.randomUUID()}`;
@@ -42,12 +45,27 @@ roomsRouter.post("/", async (req, res) => {
   if (Array.isArray(participantIds) && participantIds.length > 0) {
     // SELECT ... FROM users WHERE id = ANY(...) both validates the ids are
     // real users and drops any bogus ones; excludes the host just in case.
-    await pool.query(
+    const { rows: invited } = await pool.query(
       `INSERT INTO room_invites (room_id, user_id, invited_by)
        SELECT $1, u.id, $2 FROM users u WHERE u.id = ANY($3::uuid[]) AND u.id != $2
-       ON CONFLICT DO NOTHING`,
+       ON CONFLICT DO NOTHING
+       RETURNING user_id`,
       [room.id, req.user.id, participantIds]
     );
+
+    // Real-time "you've been invited" — every connected socket joins a
+    // per-user room (sockets/index.js), so a REST route can reach them too.
+    const io = getIo();
+    if (io && invited.length > 0) {
+      for (const { user_id: inviteeId } of invited) {
+        io.to(`user:${inviteeId}`).emit("invited", {
+          roomId: room.id,
+          title: room.title,
+          hostDisplayName: req.user.displayName,
+          scheduledFor: room.scheduled_for,
+        });
+      }
+    }
   }
 
   res.status(201).json(room);
@@ -80,6 +98,58 @@ roomsRouter.get("/:id", async (req, res) => {
   res.json(rows[0]);
 });
 
+// PATCH /api/rooms/:id -> { title?, scheduledFor?, requireAdmission? }
+// Host-only, and only before the call has actually started.
+roomsRouter.patch("/:id", async (req, res) => {
+  const { rows } = await pool.query("SELECT id, host_id, status FROM rooms WHERE id = $1", [req.params.id]);
+  const room = rows[0];
+  if (!room) return res.status(404).json({ error: "room not found" });
+  if (room.host_id !== req.user.id) return res.status(403).json({ error: "only the host can edit this call" });
+  if (room.status !== "waiting") {
+    return res.status(409).json({ error: "this call has already started and can't be edited" });
+  }
+
+  const { title, scheduledFor, requireAdmission } = req.body ?? {};
+  if (title != null && (typeof title !== "string" || !title.trim() || title.trim().length > 200)) {
+    return res.status(400).json({ error: "title must be 1-200 characters" });
+  }
+  if (scheduledFor !== undefined && scheduledFor !== null) {
+    const when = Date.parse(scheduledFor);
+    if (Number.isNaN(when)) return res.status(400).json({ error: "scheduledFor must be a valid date" });
+    if (when < Date.now() - 60_000) return res.status(400).json({ error: "scheduledFor can't be in the past" });
+  }
+
+  const { rows: updated } = await pool.query(
+    `UPDATE rooms SET
+       title = COALESCE($2, title),
+       scheduled_for = CASE WHEN $3 THEN $4 ELSE scheduled_for END,
+       require_admission = COALESCE($5, require_admission)
+     WHERE id = $1
+     RETURNING id, title, status, scheduled_for, require_admission`,
+    [req.params.id, title?.trim(), scheduledFor !== undefined, scheduledFor ?? null, requireAdmission]
+  );
+  res.json(updated[0]);
+});
+
+// DELETE /api/rooms/:id -> cancel a call that hasn't started yet. Host-only.
+// A live call can't be deleted here — use "End call" (Socket.IO's end_call),
+// which also force-disconnects everyone's media.
+roomsRouter.delete("/:id", async (req, res) => {
+  const { rows } = await pool.query("SELECT id, host_id, status FROM rooms WHERE id = $1", [req.params.id]);
+  const room = rows[0];
+  if (!room) return res.status(404).json({ error: "room not found" });
+  if (room.host_id !== req.user.id) return res.status(403).json({ error: "only the host can cancel this call" });
+  if (room.status === "live") {
+    return res.status(409).json({ error: "this call is in progress — end it from inside the call instead" });
+  }
+  if (room.status === "cancelled" || room.status === "ended") {
+    return res.status(409).json({ error: "this call is already over" });
+  }
+
+  await pool.query("UPDATE rooms SET status = 'cancelled' WHERE id = $1", [req.params.id]);
+  res.status(204).end();
+});
+
 // POST /api/rooms/:id/token -> LiveKit access token for this person
 // Requires the caller to already be an admitted participant (host, or a guest
 // the host let in from the lobby via Socket.IO's join_room/admit flow) — this
@@ -92,6 +162,7 @@ roomsRouter.post("/:id/token", async (req, res) => {
   const room = rows[0];
   if (!room) return res.status(404).json({ error: "room not found" });
   if (room.status === "ended") return res.status(410).json({ error: "this call has ended" });
+  if (room.status === "cancelled") return res.status(410).json({ error: "this call was cancelled" });
 
   const isHost = room.host_id === req.user.id;
   if (!isHost) {

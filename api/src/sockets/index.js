@@ -14,7 +14,7 @@
 // self-hosted, single-instance scale; a future horizontally-scaled
 // deployment would need to move these into Redis alongside the adapter.
 
-import { RoomServiceClient } from "livekit-server-sdk";
+import { RoomServiceClient, TrackSource } from "livekit-server-sdk";
 import { pool } from "../db/pool.js";
 import { verifyJwt } from "../auth.js";
 import { isUuid } from "../lib/validate.js";
@@ -94,6 +94,21 @@ async function isInvited(roomId, userId) {
   return rows.length > 0;
 }
 
+// Co-host status is stored on room_participants.role so it survives a
+// reconnect within the same call (but resets for the next one — a fresh
+// grant each time, same as everything else about who's in charge).
+async function wasCohost(roomId, userId) {
+  const { rows } = await pool.query(
+    "SELECT 1 FROM room_participants WHERE room_id = $1 AND user_id = $2 AND role = 'cohost' LIMIT 1",
+    [roomId, userId]
+  );
+  return rows.length > 0;
+}
+
+function canManage(socket) {
+  return !!(socket.data.isHost || socket.data.isCohost);
+}
+
 async function openParticipant(roomId, userId, role) {
   await pool.query(
     `INSERT INTO room_participants (room_id, user_id, role) VALUES ($1, $2, $3)`,
@@ -152,13 +167,14 @@ async function admitToRoom(io, socket, room, isHost) {
   socket.data.pendingRoomId = null;
   socket.data.roomId = room.id;
   socket.data.isHost = isHost;
+  socket.data.isCohost = !isHost && (await wasCohost(room.id, socket.data.userId));
 
   const key = connectionKey(room.id, socket.data.userId);
   const count = activeConnections.get(key) ?? 0;
   activeConnections.set(key, count + 1);
 
   if (count === 0 && !(await hasOpenParticipant(room.id, socket.data.userId))) {
-    await openParticipant(room.id, socket.data.userId, isHost ? "host" : "guest");
+    await openParticipant(room.id, socket.data.userId, isHost ? "host" : socket.data.isCohost ? "cohost" : "guest");
   }
   await markRoomLive(room);
 
@@ -186,6 +202,7 @@ async function handleJoinRoom(io, socket, payload) {
   const room = await getRoom(roomId);
   if (!room) return socket.emit("join_result", { status: "not_found" });
   if (room.status === "ended") return socket.emit("join_result", { status: "ended" });
+  if (room.status === "cancelled") return socket.emit("join_result", { status: "cancelled" });
 
   const isHost = room.host_id === socket.data.userId;
   const alreadyIn = !isHost && (await hasEverParticipated(roomId, socket.data.userId));
@@ -210,7 +227,7 @@ async function handleJoinRoom(io, socket, payload) {
 }
 
 async function handleAdmitOrDeny(io, socket, payload, admitted) {
-  if (!socket.data.isHost || !socket.data.roomId) return;
+  if (!canManage(socket) || !socket.data.roomId) return;
   const targetUserId = payload?.userId;
   if (!targetUserId) return;
 
@@ -351,11 +368,115 @@ async function handleEndCall(io, socket) {
 
 // Host-only: toggles whether new guests wait in the lobby or are auto-admitted.
 async function handleSetAdmissionMode(io, socket, payload) {
-  if (!socket.data.isHost || !socket.data.roomId) return;
+  if (!canManage(socket) || !socket.data.roomId) return;
   const requireAdmission = !!payload?.requireAdmission;
   const roomId = socket.data.roomId;
   await pool.query("UPDATE rooms SET require_admission = $1 WHERE id = $2", [requireAdmission, roomId]);
   io.to(`room:${roomId}`).emit("admission_mode", { requireAdmission });
+}
+
+// Every LiveKit participant under a given person, across however many tabs
+// they have open — identities are "<userId>" or "<userId>:<tabId>".
+async function livekitIdentitiesFor(livekitRoomName, userId) {
+  let participants;
+  try {
+    participants = await roomService.listParticipants(livekitRoomName);
+  } catch {
+    return [];
+  }
+  return participants
+    .map((p) => p.identity)
+    .filter((identity) => identity === userId || identity.startsWith(`${userId}:`));
+}
+
+// Host/co-host: server-side mutes someone's microphone (they can unmute
+// themselves again — this isn't a permanent block, just like every other
+// video app's "mute" button for someone else).
+async function handleMuteParticipant(io, socket, payload) {
+  if (!canManage(socket) || !socket.data.roomId) return;
+  const targetUserId = payload?.userId;
+  if (!targetUserId || targetUserId === socket.data.userId) return;
+
+  const room = await getRoom(socket.data.roomId);
+  if (!room || targetUserId === room.host_id) return; // a co-host can't mute the real host
+
+  let participants;
+  try {
+    participants = await roomService.listParticipants(room.livekit_room);
+  } catch {
+    return;
+  }
+  const targets = participants.filter(
+    (p) => p.identity === targetUserId || p.identity.startsWith(`${targetUserId}:`)
+  );
+  for (const participant of targets) {
+    const micTrack = participant.tracks.find((t) => t.source === TrackSource.MICROPHONE);
+    if (micTrack) {
+      await roomService.mutePublishedTrack(room.livekit_room, participant.identity, micTrack.sid, true).catch(() => {});
+    }
+  }
+  io.to(`room:${socket.data.roomId}`).emit("participant_muted", { userId: targetUserId });
+}
+
+// Host/co-host: removes someone from the call entirely (every tab they have
+// open) — distinct from mute, and from end_call which closes it for everyone.
+async function handleRemoveParticipant(io, socket, payload) {
+  if (!canManage(socket) || !socket.data.roomId) return;
+  const targetUserId = payload?.userId;
+  if (!targetUserId || targetUserId === socket.data.userId) return;
+
+  const roomId = socket.data.roomId;
+  const room = await getRoom(roomId);
+  if (!room || targetUserId === room.host_id) return; // a co-host can't remove the real host
+
+  for (const identity of await livekitIdentitiesFor(room.livekit_room, targetUserId)) {
+    await roomService.removeParticipant(room.livekit_room, identity).catch(() => {});
+  }
+
+  const targets = (await io.in(`room:${roomId}`).fetchSockets()).filter((s) => s.data.userId === targetUserId);
+  for (const target of targets) {
+    target.emit("removed_from_call");
+    target.disconnect(true);
+  }
+}
+
+// Host/co-host: clears every raised hand in the call at once.
+function handleLowerAllHands(io, socket) {
+  if (!canManage(socket) || !socket.data.roomId) return;
+  raisedHandsByRoom.delete(socket.data.roomId);
+  io.to(`room:${socket.data.roomId}`).emit("hand_state", []);
+}
+
+// Host-only: promotes/demotes a co-host — someone who can admit, mute,
+// remove, lower hands and toggle admission, but can't end the call for
+// everyone (that stays with the actual host).
+async function handleSetCohost(io, socket, payload, grant) {
+  if (!socket.data.isHost || !socket.data.roomId) return;
+  const targetUserId = payload?.userId;
+  if (!targetUserId || targetUserId === socket.data.userId) return;
+
+  const roomId = socket.data.roomId;
+  await pool.query(
+    "UPDATE room_participants SET role = $1 WHERE room_id = $2 AND user_id = $3 AND left_at IS NULL",
+    [grant ? "cohost" : "guest", roomId, targetUserId]
+  );
+
+  const targets = (await io.in(`room:${roomId}`).fetchSockets()).filter((s) => s.data.userId === targetUserId);
+  for (const target of targets) {
+    target.data.isCohost = grant;
+    target.emit("role_changed", { isCohost: grant });
+  }
+  io.to(`room:${roomId}`).emit("presence", await getPresence(roomId));
+}
+
+// Anyone admitted can send a reaction — ephemeral, broadcast-and-forget,
+// same as raise/lower hand.
+function handleReaction(io, socket, payload) {
+  const roomId = socket.data.roomId;
+  if (!roomId) return;
+  const emoji = typeof payload?.emoji === "string" ? payload.emoji.slice(0, 8) : null;
+  if (!emoji) return;
+  io.to(`room:${roomId}`).emit("reaction", { userId: socket.data.userId, displayName: socket.data.displayName, emoji });
 }
 
 export function registerSockets(io) {
@@ -373,6 +494,11 @@ export function registerSockets(io) {
   });
 
   io.on("connection", (socket) => {
+    // Every authenticated socket gets a personal room, regardless of
+    // whether it ever joins a call — this is how a REST route (e.g.
+    // creating a room with invites) can push a live notification.
+    socket.join(`user:${socket.data.userId}`);
+
     socket.on("join_room", safe((payload) => handleJoinRoom(io, socket, payload)));
     socket.on("admit", safe((payload) => handleAdmitOrDeny(io, socket, payload, true)));
     socket.on("deny", safe((payload) => handleAdmitOrDeny(io, socket, payload, false)));
@@ -380,8 +506,14 @@ export function registerSockets(io) {
     socket.on("typed_speech", safe((payload) => handleMessage(io, socket, payload, "typed_speech")));
     socket.on("raise_hand", safe(() => handleHand(io, socket, true)));
     socket.on("lower_hand", safe(() => handleHand(io, socket, false)));
+    socket.on("lower_all_hands", safe(() => handleLowerAllHands(io, socket)));
+    socket.on("reaction", safe((payload) => handleReaction(io, socket, payload)));
     socket.on("end_call", safe(() => handleEndCall(io, socket)));
     socket.on("set_admission_mode", safe((payload) => handleSetAdmissionMode(io, socket, payload)));
+    socket.on("mute_participant", safe((payload) => handleMuteParticipant(io, socket, payload)));
+    socket.on("remove_participant", safe((payload) => handleRemoveParticipant(io, socket, payload)));
+    socket.on("make_cohost", safe((payload) => handleSetCohost(io, socket, payload, true)));
+    socket.on("revoke_cohost", safe((payload) => handleSetCohost(io, socket, payload, false)));
     socket.on("set_language", (_payload) => {
       // TODO (Week 4+): forward to the captions service via Redis.
     });

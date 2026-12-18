@@ -13,10 +13,12 @@ import { createAdapter } from "@socket.io/redis-adapter";
 import { pubClient, subClient, captionsSubClient } from "./redis.js";
 import { runMigrations } from "./db/migrate.js";
 import { authRouter } from "./routes/auth.js";
+import { accountRouter } from "./routes/account.js";
 import { roomsRouter } from "./routes/rooms.js";
 import { usersRouter } from "./routes/users.js";
 import { webhooksRouter } from "./routes/webhooks.js";
 import { registerSockets, subscribeToCaptions } from "./sockets/index.js";
+import { setIo } from "./io.js";
 
 const REQUIRED_ENV = [
   "JWT_SECRET",
@@ -47,6 +49,7 @@ const authLimiter = rateLimit({
 });
 
 app.use("/api/auth", authLimiter, authRouter);
+app.use("/api/account", accountRouter);
 app.use("/api/rooms", roomsRouter);
 app.use("/api/users", usersRouter);
 app.use("/api/webhooks", webhooksRouter);
@@ -69,6 +72,7 @@ const io = new Server(server, {
   cors: { origin: process.env.CORS_ORIGIN ?? "http://localhost:5173" },
 });
 io.adapter(createAdapter(pubClient, subClient));
+setIo(io);
 
 registerSockets(io);
 subscribeToCaptions(io, captionsSubClient);

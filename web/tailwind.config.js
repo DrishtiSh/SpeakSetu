@@ -81,11 +81,16 @@ export default {
           "0%, 100%": { transform: "translateY(0)" },
           "50%": { transform: "translateY(-8px)" },
         },
+        "rise-fade": {
+          "0%": { transform: "translateY(0) scale(1)", opacity: 1 },
+          "100%": { transform: "translateY(-90px) scale(1.4)", opacity: 0 },
+        },
       },
       animation: {
         "pulse-ring": "pulse-ring 2s cubic-bezier(0.4, 0, 0.6, 1) infinite",
         "fade-in": "fade-in 0.2s ease-out",
         float: "float 5s ease-in-out infinite",
+        "rise-fade": "rise-fade 1.8s ease-out forwards",
       },
       backgroundImage: {
         "grid-light":

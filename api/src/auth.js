@@ -17,10 +17,29 @@ export function comparePassword(password, hash) {
 
 export function signToken(user) {
   return jwt.sign(
-    { sub: user.id, email: user.email, displayName: user.display_name },
+    { sub: user.id, email: user.email, displayName: user.display_name, isGuest: !!user.is_guest },
     JWT_SECRET,
     { expiresIn: TOKEN_TTL, jwtid: crypto.randomUUID() }
   );
+}
+
+const RESET_TOKEN_TTL = "30m";
+
+export function signResetToken(user) {
+  return jwt.sign({ sub: user.id, purpose: "reset" }, JWT_SECRET, {
+    expiresIn: RESET_TOKEN_TTL,
+    jwtid: crypto.randomUUID(),
+  });
+}
+
+export async function verifyResetToken(token) {
+  const decoded = jwt.verify(token, JWT_SECRET);
+  if (decoded.purpose !== "reset") throw new Error("not a reset token");
+
+  const blacklisted = await pubClient.exists(`bl:${decoded.jti}`);
+  if (blacklisted) throw new Error("reset link already used");
+
+  return decoded;
 }
 
 // A JWT can't be "un-issued" before it expires, so logout blacklists its
@@ -56,6 +75,6 @@ export async function requireAuth(req, res, next) {
   }
 
   req.auth = decoded;
-  req.user = { id: decoded.sub, email: decoded.email, displayName: decoded.displayName };
+  req.user = { id: decoded.sub, email: decoded.email, displayName: decoded.displayName, isGuest: !!decoded.isGuest };
   next();
 }

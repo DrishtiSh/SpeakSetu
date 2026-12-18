@@ -19,8 +19,8 @@ usersRouter.get("/search", async (req, res) => {
   const isEmailQuery = q.includes("@");
   const { rows } = await pool.query(
     isEmailQuery
-      ? `SELECT id, display_name FROM users WHERE id != $1 AND email = $2 LIMIT 10`
-      : `SELECT id, display_name FROM users WHERE id != $1 AND display_name ILIKE $2 ORDER BY display_name ASC LIMIT 10`,
+      ? `SELECT id, display_name FROM users WHERE id != $1 AND email = $2 AND is_guest = false LIMIT 10`
+      : `SELECT id, display_name FROM users WHERE id != $1 AND display_name ILIKE $2 AND is_guest = false ORDER BY display_name ASC LIMIT 10`,
     isEmailQuery ? [req.user.id, q.toLowerCase()] : [req.user.id, `%${q}%`]
   );
   res.json(rows);
