@@ -1,13 +1,52 @@
 import { Router } from "express";
 
+import { pool } from "../db/pool.js";
+import { hashPassword, comparePassword, signToken, blacklistToken, requireAuth } from "../auth.js";
+
 export const authRouter = Router();
 
-// POST /api/auth/register -> { email, password, displayName, spokenLanguage } => { token, user }
-authRouter.post("/register", (req, res) => {
-  res.status(501).json({ error: "not implemented" });
+authRouter.post("/register", async (req, res) => {
+  const { email, password, displayName, spokenLanguage } = req.body ?? {};
+  if (!email || !password || !displayName) {
+    return res.status(400).json({ error: "email, password and displayName are required" });
+  }
+
+  const existing = await pool.query("SELECT 1 FROM users WHERE email = $1", [email]);
+  if (existing.rowCount > 0) {
+    return res.status(409).json({ error: "email already registered" });
+  }
+
+  const passwordHash = await hashPassword(password);
+  const { rows } = await pool.query(
+    `INSERT INTO users (email, password_hash, display_name, spoken_language)
+     VALUES ($1, $2, $3, $4)
+     RETURNING id, email, display_name, spoken_language`,
+    [email, passwordHash, displayName, spokenLanguage ?? "en"]
+  );
+  const user = rows[0];
+  res.status(201).json({ token: signToken(user), user });
 });
 
-// POST /api/auth/login -> { email, password } => { token, user }
-authRouter.post("/login", (req, res) => {
-  res.status(501).json({ error: "not implemented" });
+authRouter.post("/login", async (req, res) => {
+  const { email, password } = req.body ?? {};
+  if (!email || !password) {
+    return res.status(400).json({ error: "email and password are required" });
+  }
+
+  const { rows } = await pool.query(
+    "SELECT id, email, display_name, spoken_language, password_hash FROM users WHERE email = $1",
+    [email]
+  );
+  const user = rows[0];
+  if (!user || !(await comparePassword(password, user.password_hash))) {
+    return res.status(401).json({ error: "invalid email or password" });
+  }
+
+  delete user.password_hash;
+  res.json({ token: signToken(user), user });
+});
+
+authRouter.post("/logout", requireAuth, async (req, res) => {
+  await blacklistToken(req.auth);
+  res.status(204).end();
 });

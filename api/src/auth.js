@@ -1,0 +1,53 @@
+import crypto from "node:crypto";
+import bcrypt from "bcrypt";
+import jwt from "jsonwebtoken";
+
+import { pubClient } from "./redis.js";
+
+const JWT_SECRET = process.env.JWT_SECRET;
+const TOKEN_TTL = "24h";
+
+export function hashPassword(password) {
+  return bcrypt.hash(password, 10);
+}
+
+export function comparePassword(password, hash) {
+  return bcrypt.compare(password, hash);
+}
+
+export function signToken(user) {
+  return jwt.sign(
+    { sub: user.id, email: user.email, displayName: user.display_name },
+    JWT_SECRET,
+    { expiresIn: TOKEN_TTL, jwtid: crypto.randomUUID() }
+  );
+}
+
+// A JWT can't be "un-issued" before it expires, so logout blacklists its
+// jti in Redis for exactly the time it would otherwise still be valid.
+export async function blacklistToken(decoded) {
+  const ttlSeconds = decoded.exp - Math.floor(Date.now() / 1000);
+  if (ttlSeconds > 0) {
+    await pubClient.set(`bl:${decoded.jti}`, "1", "EX", ttlSeconds);
+  }
+}
+
+export async function requireAuth(req, res, next) {
+  const header = req.headers.authorization ?? "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : null;
+  if (!token) return res.status(401).json({ error: "missing token" });
+
+  let decoded;
+  try {
+    decoded = jwt.verify(token, JWT_SECRET);
+  } catch {
+    return res.status(401).json({ error: "invalid or expired token" });
+  }
+
+  const blacklisted = await pubClient.exists(`bl:${decoded.jti}`);
+  if (blacklisted) return res.status(401).json({ error: "token revoked" });
+
+  req.auth = decoded;
+  req.user = { id: decoded.sub, email: decoded.email, displayName: decoded.displayName };
+  next();
+}

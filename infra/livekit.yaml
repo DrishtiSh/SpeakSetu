@@ -8,7 +8,9 @@ rtc:
   use_external_ip: false
 
 keys:
-  devkey: devsecret1234567890
+  # LiveKit requires secrets to be at least 32 chars; keep this in sync with
+  # LIVEKIT_API_SECRET in .env.example.
+  devkey: 36fe943f36ecaed5a71b3b00e3d3794df5d10c2a180ba500
 
 # Webhooks let the Node API know when a room starts/finishes (see api/src/routes/webhooks.js).
 webhook:

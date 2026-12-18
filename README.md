@@ -1,4 +1,6 @@
-# Captioned Video Calls
+# SpeakSetu
+
+*Speak + Setu (Hindi: "bridge") — a bridge built of speech.*
 
 Open-source video calling with live English/Hindi captions, typed-speech
 read-aloud, and a searchable post-call transcript + AI summary. Built for
@@ -22,10 +24,13 @@ docs/       architecture.md (full spec)
 
 ## Status
 
-Repo scaffold only — folders, configs, and empty service stubs. No feature
-code yet. Milestone 1 ("calls work") is next: see `docs/architecture.md`.
+Milestone 1 ("calls work") is done: sign-in/register (JWT, with
+Redis-backed logout blacklisting), create/join a room, a LiveKit
+token endpoint, and a real call page with video tiles, mute and
+camera. Next up per `docs/architecture.md`'s build plan: Socket.IO
+(chat, presence, lobby, raise hand).
 
-## Running it locally (once services are implemented)
+## Running it locally
 
 1. `cp .env.example .env` and fill in secrets.
 2. `cd infra && docker compose up` — starts LiveKit, Redis, Postgres.

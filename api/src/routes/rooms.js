@@ -1,26 +1,74 @@
+import crypto from "node:crypto";
 import { Router } from "express";
+import { AccessToken } from "livekit-server-sdk";
+
+import { pool } from "../db/pool.js";
+import { requireAuth } from "../auth.js";
 
 export const roomsRouter = Router();
+roomsRouter.use(requireAuth);
 
-// POST /api/rooms -> { title } => { id, link }
-roomsRouter.post("/", (req, res) => {
-  res.status(501).json({ error: "not implemented" });
+// POST /api/rooms -> { title } => { id, title, status }
+roomsRouter.post("/", async (req, res) => {
+  const { title } = req.body ?? {};
+  if (!title) return res.status(400).json({ error: "title is required" });
+
+  const livekitRoom = `room-${crypto.randomUUID()}`;
+  const { rows } = await pool.query(
+    `INSERT INTO rooms (host_id, title, livekit_room)
+     VALUES ($1, $2, $3)
+     RETURNING id, title, status`,
+    [req.user.id, title, livekitRoom]
+  );
+  res.status(201).json(rows[0]);
 });
 
 // GET /api/rooms -> my past calls
-roomsRouter.get("/", (req, res) => {
-  res.status(501).json({ error: "not implemented" });
+roomsRouter.get("/", async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT id, title, status, created_at, ended_at FROM rooms
+     WHERE host_id = $1 ORDER BY created_at DESC`,
+    [req.user.id]
+  );
+  res.json(rows);
 });
 
 // GET /api/rooms/:id -> call details and status
-roomsRouter.get("/:id", (req, res) => {
-  res.status(501).json({ error: "not implemented" });
+roomsRouter.get("/:id", async (req, res) => {
+  const { rows } = await pool.query(
+    "SELECT id, title, status, created_at, ended_at FROM rooms WHERE id = $1",
+    [req.params.id]
+  );
+  if (rows.length === 0) return res.status(404).json({ error: "room not found" });
+  res.json(rows[0]);
 });
 
 // POST /api/rooms/:id/token -> LiveKit access token for this person
-roomsRouter.post("/:id/token", (req, res) => {
-  // TODO: use livekit-server-sdk's AccessToken, grant join on req.params.id's livekit_room.
-  res.status(501).json({ error: "not implemented" });
+roomsRouter.post("/:id/token", async (req, res) => {
+  const { rows } = await pool.query(
+    "SELECT id, livekit_room, status FROM rooms WHERE id = $1",
+    [req.params.id]
+  );
+  const room = rows[0];
+  if (!room) return res.status(404).json({ error: "room not found" });
+
+  await pool.query(
+    `INSERT INTO room_participants (room_id, user_id, role, spoken_language)
+     VALUES ($1, $2, $3, $4)`,
+    [room.id, req.user.id, "guest", "en"]
+  );
+
+  if (room.status === "waiting") {
+    await pool.query("UPDATE rooms SET status = 'live' WHERE id = $1", [room.id]);
+  }
+
+  const at = new AccessToken(process.env.LIVEKIT_API_KEY, process.env.LIVEKIT_API_SECRET, {
+    identity: req.user.id,
+    name: req.user.displayName,
+  });
+  at.addGrant({ roomJoin: true, room: room.livekit_room, canPublish: true, canSubscribe: true });
+
+  res.json({ token: await at.toJwt(), url: process.env.LIVEKIT_URL, roomId: room.id });
 });
 
 // GET /api/rooms/:id/transcript?q= -> captions + chat in time order, optional search
