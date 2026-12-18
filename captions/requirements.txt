@@ -1,0 +1,5 @@
+livekit-agents>=0.12
+livekit-plugins-silero
+faster-whisper
+redis
+python-dotenv

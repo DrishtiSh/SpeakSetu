@@ -1,0 +1,20 @@
+# Local dev config for self-hosted LiveKit.
+# Keys here must match LIVEKIT_API_KEY / LIVEKIT_API_SECRET in .env.example.
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50100
+  use_external_ip: false
+
+keys:
+  devkey: devsecret1234567890
+
+# Webhooks let the Node API know when a room starts/finishes (see api/src/routes/webhooks.js).
+webhook:
+  api_key: devkey
+  urls:
+    - http://host.docker.internal:4000/api/webhooks/livekit
+
+logging:
+  level: info
