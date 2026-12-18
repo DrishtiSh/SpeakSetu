@@ -4,6 +4,7 @@ import { Video, Loader2, XCircle, AlertTriangle, CalendarX, User } from "lucide-
 import { connectSocket } from "../lib/socket.js";
 import { getToken, joinAsGuest } from "../lib/auth.js";
 import { apiFetch } from "../lib/api.js";
+import { formatWithZone } from "../lib/datetime.js";
 import { usePageTitle } from "../lib/usePageTitle.js";
 import Button from "../components/ui/Button.jsx";
 import Input from "../components/ui/Input.jsx";
@@ -67,7 +68,7 @@ export default function Lobby() {
 
   const startsAt =
     room?.scheduled_for && room.status === "waiting" && new Date(room.scheduled_for) > new Date()
-      ? new Date(room.scheduled_for).toLocaleString([], { dateStyle: "medium", timeStyle: "short", timeZoneName: "short" })
+      ? formatWithZone(room.scheduled_for)
       : null;
 
   return (

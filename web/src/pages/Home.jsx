@@ -24,6 +24,7 @@ import { login, register, logout, getUser, getToken, forgotPassword, resetPasswo
 import { apiFetch } from "../lib/api.js";
 import { connectSocket } from "../lib/socket.js";
 import { downloadIcs } from "../lib/ics.js";
+import { formatWithZone } from "../lib/datetime.js";
 import Button from "../components/ui/Button.jsx";
 import Input from "../components/ui/Input.jsx";
 import Select from "../components/ui/Select.jsx";
@@ -615,12 +616,7 @@ function Dashboard({ user, onLogout }) {
                         <span className="block truncate font-medium text-ink-800 dark:text-ink-100">{room.title}</span>
                         <span className="block text-xs text-ink-600 dark:text-ink-400">
                           {room.is_host ? "Hosted by you" : `Invited by ${room.host_display_name}`}
-                          {room.scheduled_for &&
-                            ` · ${new Date(room.scheduled_for).toLocaleString([], {
-                              dateStyle: "medium",
-                              timeStyle: "short",
-                              timeZoneName: "short",
-                            })}`}
+                          {room.scheduled_for && ` · ${formatWithZone(room.scheduled_for)}`}
                         </span>
                       </div>
                     </Link>
@@ -692,11 +688,7 @@ function UpcomingCalls({ rooms }) {
                   <p className="truncate font-medium text-ink-800 dark:text-ink-100">{room.title}</p>
                   <p className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-600 dark:text-ink-400">
                     <CalendarClock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    {new Date(room.scheduled_for).toLocaleString([], {
-                      dateStyle: "medium",
-                      timeStyle: "short",
-                      timeZoneName: "short",
-                    })}
+                    {formatWithZone(room.scheduled_for)}
                   </p>
                   <p className="mt-0.5 text-xs text-ink-400 dark:text-ink-600">
                     {room.is_host ? "Hosted by you" : `Invited by ${room.host_display_name}`}
@@ -892,11 +884,7 @@ function StartCallCard({ onCreated }) {
         {createdRoom.scheduled_for && (
           <p className="mt-2 text-xs text-ink-600 dark:text-ink-400">
             Scheduled for{" "}
-            {new Date(createdRoom.scheduled_for).toLocaleString([], {
-              dateStyle: "medium",
-              timeStyle: "short",
-              timeZoneName: "short",
-            })}
+            {formatWithZone(createdRoom.scheduled_for)}
           </p>
         )}
         {invited.length > 0 && (
