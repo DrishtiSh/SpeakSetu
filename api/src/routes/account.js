@@ -15,14 +15,16 @@ accountRouter.get("/", async (req, res) => {
 });
 
 const SPOKEN_LANGUAGES = ["en", "hi"];
+const CAPTION_TEXT_SIZES = ["sm", "md", "lg"];
 
 function isValidCaptionSettings(captionSettings) {
   if (captionSettings == null) return true;
   if (typeof captionSettings !== "object" || Array.isArray(captionSettings)) return false;
-  const { language, enabled, ...rest } = captionSettings;
+  const { language, enabled, textSize, ...rest } = captionSettings;
   if (Object.keys(rest).length > 0) return false;
   if (language !== undefined && !SPOKEN_LANGUAGES.includes(language)) return false;
   if (enabled !== undefined && typeof enabled !== "boolean") return false;
+  if (textSize !== undefined && !CAPTION_TEXT_SIZES.includes(textSize)) return false;
   return true;
 }
 

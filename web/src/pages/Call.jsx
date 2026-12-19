@@ -47,6 +47,8 @@ import {
   Clock,
   Keyboard,
   MoreHorizontal,
+  Captions,
+  CaptionsOff,
 } from "lucide-react";
 import "@livekit/components-styles";
 
@@ -64,6 +66,7 @@ import Modal from "../components/ui/Modal.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
 
 const REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "👏", "🎉"];
+const CAPTION_TEXT_SIZE_CLASSES = { sm: "text-sm", md: "text-base", lg: "text-xl" };
 
 function getTabId() {
   let id = sessionStorage.getItem("speaksetu_tab_id");
@@ -74,13 +77,14 @@ function getTabId() {
   return id;
 }
 
-// TODO (Milestone 2+): live captions under each tile.
 export default function Call() {
   const { roomId } = useParams();
   const navigate = useNavigate();
   const user = getUser();
   const socketRef = useRef(null);
   const readAloudRef = useRef(true);
+  const participantsRef = useRef([]); // kept in sync below, for the caption handler's stale closure
+  const captionsOnRef = useRef(true);
 
   const [room, setRoom] = useState(null);
   const [connection, setConnection] = useState(null); // { token, url }
@@ -114,6 +118,10 @@ export default function Call() {
   const [floatingReactions, setFloatingReactions] = useState([]);
   const [captions, setCaptions] = useState({}); // speakerId -> { text, isFinal }
   const captionTimersRef = useRef({}); // speakerId -> timeout id, clears a stale caption
+  // Seeded from the Account page's saved caption_settings (fetched below),
+  // then freely toggled/resized for just this call via the CC button.
+  const [captionsOn, setCaptionsOn] = useState(true);
+  const [captionTextSize, setCaptionTextSize] = useState("md"); // "sm" | "md" | "lg"
 
   const isHost = room && user && room.host_id === user.id;
   const me = participants.find((p) => p.userId === user?.id);
@@ -125,6 +133,23 @@ export default function Call() {
   useEffect(() => {
     readAloudRef.current = readAloud;
   }, [readAloud]);
+
+  useEffect(() => {
+    participantsRef.current = participants;
+  }, [participants]);
+
+  useEffect(() => {
+    captionsOnRef.current = captionsOn;
+  }, [captionsOn]);
+
+  useEffect(() => {
+    apiFetch("/api/account")
+      .then((data) => {
+        if (data.caption_settings?.enabled === false) setCaptionsOn(false);
+        if (data.caption_settings?.textSize) setCaptionTextSize(data.caption_settings.textSize);
+      })
+      .catch(() => {}); // defaults (on, "md") are a fine fallback if this fails
+  }, []);
 
   function announce(text) {
     setLiveMessage(text);
@@ -245,6 +270,15 @@ export default function Call() {
 
     socket.on("caption", (c) => {
       setCaptions((prev) => ({ ...prev, [c.speakerId]: { text: c.text, isFinal: c.isFinal } }));
+
+      // Screen readers get only finished lines, once, via the existing
+      // hidden live region — the visible caption box itself isn't a live
+      // region (drafts rewriting it every couple of seconds would otherwise
+      // flood a screen reader with half-finished sentences).
+      if (c.isFinal && captionsOnRef.current) {
+        const name = participantsRef.current.find((p) => p.userId === c.speakerId)?.displayName ?? "Someone";
+        announce(`${name}: ${c.text}`);
+      }
 
       // Clears this speaker's line a few seconds after their last update —
       // a draft that's superseded by a newer one just has its timer reset,
@@ -533,6 +567,18 @@ export default function Call() {
             </span>
           )}
         </button>
+        <button
+          type="button"
+          onClick={() => setCaptionsOn((v) => !v)}
+          aria-pressed={captionsOn}
+          aria-label={captionsOn ? "Turn off captions" : "Turn on captions"}
+          title={captionsOn ? "Captions on" : "Captions off"}
+          className={`inline-flex h-9 w-9 items-center justify-center rounded-full transition-colors ${
+            captionsOn ? "bg-white/10 text-white hover:bg-white/20" : "bg-white/5 text-ink-400 hover:bg-white/10"
+          }`}
+        >
+          {captionsOn ? <Captions className="h-4 w-4" aria-hidden="true" /> : <CaptionsOff className="h-4 w-4" aria-hidden="true" />}
+        </button>
 
         {/* Everything below is secondary — on narrow screens it collapses
             into the "More" button so the primary row (mic/camera/hand/chat/
@@ -663,22 +709,27 @@ export default function Call() {
         ))}
       </div>
 
-      {Object.keys(captions).length > 0 && (
-        <div
-          aria-live="polite"
-          className="pointer-events-none absolute inset-x-0 bottom-24 z-20 flex flex-col items-center gap-1 px-4"
-        >
+      {/* Not a live region: drafts rewrite this every ~2s, which would flood
+          a screen reader. Finished lines are announced once each via the
+          hidden live region above (liveMessage) instead. */}
+      {captionsOn && Object.keys(captions).length > 0 && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-24 z-20 flex flex-col items-center gap-1 px-4">
           {Object.entries(captions).map(([speakerId, c]) => {
             const name = participants.find((p) => p.userId === speakerId)?.displayName ?? "Someone";
             return (
-              <p
+              <div
                 key={speakerId}
-                className={`max-w-xl truncate rounded-lg bg-ink-950/80 px-3 py-1.5 text-sm text-white shadow-soft ${
-                  c.isFinal ? "" : "italic opacity-80"
-                }`}
+                // A fixed max-height in em (relative to this element's own
+                // text-size class) plus a bottom-anchored flex column: as the
+                // paragraph grows past ~3 lines, the overflow is clipped from
+                // the top, so the newest words stay visible and older text
+                // scrolls off instead of the whole sentence being truncated.
+                className={`flex max-h-[4.5em] w-full max-w-xl flex-col justify-end overflow-hidden rounded-lg bg-ink-950/80 px-3 py-1.5 shadow-soft ${CAPTION_TEXT_SIZE_CLASSES[captionTextSize]}`}
               >
-                <span className="font-medium">{name}:</span> {c.text}
-              </p>
+                <p className={`leading-snug text-white ${c.isFinal ? "" : "italic opacity-80"}`}>
+                  <span className="font-medium">{name}:</span> {c.text}
+                </p>
+              </div>
             );
           })}
         </div>
@@ -843,6 +894,47 @@ export default function Call() {
         </FloatingPanel>
       )}
 
+      {activePanel === "captionSettings" && (
+        <FloatingPanel title="Caption settings" onClose={() => setActivePanel(null)}>
+          <div className="mt-2 space-y-4">
+            <label className="flex items-center justify-between rounded-lg border border-white/10 px-3 py-2 text-sm">
+              <span className="text-ink-200">Show captions</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={captionsOn}
+                onClick={() => setCaptionsOn((v) => !v)}
+                className={`h-5 w-9 shrink-0 rounded-full transition-colors ${captionsOn ? "bg-brand-500" : "bg-white/20"}`}
+              >
+                <span
+                  className={`block h-4 w-4 translate-x-0.5 rounded-full bg-white transition-transform ${
+                    captionsOn ? "translate-x-[1.125rem]" : ""
+                  }`}
+                />
+              </button>
+            </label>
+            <div>
+              <p className="mb-1.5 text-sm text-ink-200">Text size</p>
+              <div className="flex gap-1.5">
+                {Object.keys(CAPTION_TEXT_SIZE_CLASSES).map((size) => (
+                  <button
+                    key={size}
+                    type="button"
+                    aria-pressed={captionTextSize === size}
+                    onClick={() => setCaptionTextSize(size)}
+                    className={`flex-1 rounded-lg px-2 py-1.5 text-sm font-medium capitalize ${
+                      captionTextSize === size ? "bg-brand-500 text-white" : "bg-white/10 text-ink-200 hover:bg-white/20"
+                    }`}
+                  >
+                    {{ sm: "Small", md: "Medium", lg: "Large" }[size]}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </FloatingPanel>
+      )}
+
       {activePanel === "more" && (
         <FloatingPanel title="More options" onClose={() => setActivePanel(null)}>
           <div className="mt-2 flex flex-col gap-1">
@@ -887,6 +979,14 @@ export default function Call() {
             >
               <Info className="h-4 w-4" aria-hidden="true" />
               Call details
+            </button>
+            <button
+              type="button"
+              onClick={() => togglePanel("captionSettings")}
+              className="flex items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-ink-100 hover:bg-white/10"
+            >
+              <Captions className="h-4 w-4" aria-hidden="true" />
+              Caption settings
             </button>
             <button
               type="button"
@@ -995,6 +1095,16 @@ function PreJoinScreen({ room, user, onSubmit, onCancel }) {
 // presence can stop listing this person as "Joining…" — being admitted past
 // the lobby only means the socket is connected, not that their camera/mic
 // are actually in the call yet.
+//
+// media_joined only means anything once the server has actually admitted
+// *this* socket connection (admitToRoom sets socket.data.roomId, which
+// media_joined's handler needs) — so it must never fire before join_result:
+// "admitted" has come back for the current connection. On a Socket.IO
+// reconnect (the WebRTC/LiveKit connection can easily outlive a brief
+// Wi-Fi blip at the Socket.IO layer), the old approach fired media_joined
+// directly off the socket's "connect" event, racing join_room's own
+// (slower, multi-query) admission — media_joined usually arrived first,
+// found no roomId yet, and was dropped, leaving the UI stuck on "Joining…".
 function MediaJoinedReporter({ socketRef }) {
   const state = useConnectionState();
   const stateRef = useRef(state);
@@ -1002,31 +1112,43 @@ function MediaJoinedReporter({ socketRef }) {
     stateRef.current = state;
   }, [state]);
 
-  useEffect(() => {
-    // Fires once per transition into Connected — covers admission (first
-    // connect) and LiveKit's own reconnect after a dropped WebRTC connection.
-    if (state === ConnectionState.Connected) {
-      socketRef.current?.emit("media_joined");
-    }
-  }, [state, socketRef]);
+  // Whether *this* socket connection has been admitted yet — reset on every
+  // reconnect, since socket.data (and so this admission) doesn't carry over.
+  // Starts true: this component only ever mounts once `connection` is set,
+  // which itself only happens after the *first* join_result: "admitted" was
+  // already handled (and consumed) by Call's own listener, before this
+  // component — and its own join_result listener — existed to see it.
+  const admittedRef = useRef(true);
 
   useEffect(() => {
     const socket = socketRef.current;
     if (!socket) return undefined;
-    // The Socket.IO connection and LiveKit's WebRTC connection can drop and
-    // recover independently — a brief Wi-Fi blip can reconnect the socket
-    // while the video never left Connected, so the effect above never
-    // re-fires. The server forgot this flag on that socket disconnect and
-    // needs to hear it again, so resend it here whenever the socket itself
-    // reconnects, as long as the video is still up.
-    const onSocketReconnect = () => {
+
+    const onConnect = () => {
+      admittedRef.current = false;
+    };
+    const onJoinResult = (result) => {
+      if (result?.status !== "admitted") return;
+      admittedRef.current = true;
       if (stateRef.current === ConnectionState.Connected) {
         socket.emit("media_joined");
       }
     };
-    socket.on("connect", onSocketReconnect);
-    return () => socket.off("connect", onSocketReconnect);
+    socket.on("connect", onConnect);
+    socket.on("join_result", onJoinResult);
+    return () => {
+      socket.off("connect", onConnect);
+      socket.off("join_result", onJoinResult);
+    };
   }, [socketRef]);
+
+  useEffect(() => {
+    // Covers LiveKit's own transition into Connected — first admission, or
+    // a dropped-and-recovered WebRTC connection while the socket stayed up.
+    if (state === ConnectionState.Connected && admittedRef.current) {
+      socketRef.current?.emit("media_joined");
+    }
+  }, [state, socketRef]);
 
   return null;
 }

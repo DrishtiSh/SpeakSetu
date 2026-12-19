@@ -202,6 +202,11 @@ roomsRouter.post("/:id/token", async (req, res) => {
 // People allowed to see a room's transcript/summary: the host, or anyone
 // who was ever admitted into the call — not just those still connected
 // (the call being over means left_at is set for everyone by now).
+//
+// Deliberately includes someone the host later removed: removal ends their
+// *presence* in a live call, not their right to read what already happened
+// while they were in it. Revisit this if that ever needs to change (e.g. a
+// host wanting to retroactively revoke transcript access too).
 async function canViewRoom(room, userId) {
   if (room.host_id === userId) return true;
   const { rowCount } = await pool.query(
@@ -209,6 +214,12 @@ async function canViewRoom(room, userId) {
     [room.id, userId]
   );
   return rowCount > 0;
+}
+
+// ILIKE treats a searcher's own "%" or "_" as wildcards — escape them so a
+// search for e.g. "50% done" only matches that literal text.
+function escapeLike(text) {
+  return text.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
 // GET /api/rooms/:id/transcript?q= -> captions + chat in time order, optional search
@@ -219,23 +230,21 @@ roomsRouter.get("/:id/transcript", async (req, res) => {
   if (!(await canViewRoom(room, req.user.id))) return res.status(403).json({ error: "not_a_participant" });
 
   const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 200) : "";
-  const like = q ? `%${q}%` : null;
+  const like = q ? `%${escapeLike(q)}%` : null;
 
   const { rows: messages } = await pool.query(
     `SELECT m.id, m.kind, m.user_id AS "speakerId", u.display_name AS "speakerName",
             m.text, NULL AS lang, m.created_at AS "at"
      FROM messages m JOIN users u ON u.id = m.user_id
-     WHERE m.room_id = $1 AND ($2::text IS NULL OR m.text ILIKE $2)
+     WHERE m.room_id = $1 AND ($2::text IS NULL OR m.text ILIKE $2 ESCAPE '\\')
      ORDER BY m.created_at ASC`,
     [room.id, like]
   );
-  // Captions aren't generated yet (no engine is wired up), so this is
-  // always empty today — kept so the transcript needs no changes once one is.
   const { rows: captions } = await pool.query(
     `SELECT c.id, 'caption' AS kind, c.speaker_id AS "speakerId", u.display_name AS "speakerName",
             c.text, c.lang, c.created_at AS "at"
      FROM caption_segments c JOIN users u ON u.id = c.speaker_id
-     WHERE c.room_id = $1 AND ($2::text IS NULL OR c.text ILIKE $2)
+     WHERE c.room_id = $1 AND ($2::text IS NULL OR c.text ILIKE $2 ESCAPE '\\')
      ORDER BY c.created_at ASC`,
     [room.id, like]
   );

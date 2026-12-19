@@ -2,13 +2,15 @@
 // it's a single POST). Optional like outbound email (mailer.js): a
 // self-hosted deployment may not have a Gemini key, and a call still works
 // fine without a summary, it just won't have one.
-const MODEL = process.env.GEMINI_MODEL ?? "gemini-2.0-flash";
+// gemini-2.0-flash was retired by Google on 2026-06-01; gemini-3.5-flash is
+// its suggested replacement.
+const MODEL = process.env.GEMINI_MODEL ?? "gemini-3.5-flash";
 
 export function isGeminiConfigured() {
   return Boolean(process.env.GEMINI_API_KEY);
 }
 
-const PROMPT_PREFIX = `You are summarizing a transcript of a video call. The transcript below is made of chat messages and typed-speech messages between participants (live captions of spoken audio aren't available yet, so spoken conversation that was never typed isn't included).
+const PROMPT_PREFIX = `You are summarizing a transcript of a video call. The transcript below combines chat messages, typed-speech messages, and live captions of what participants said out loud, in chronological order. Captions come from automatic speech-to-text and can contain occasional mistakes (wrong words, names, or numbers) — weigh them accordingly.
 
 Write a concise summary (3-6 sentences) of what was discussed, and list any clear action items as short, actionable bullet points. If there's nothing substantive to summarize, say so plainly in the summary and leave action items empty.
 
@@ -26,10 +28,13 @@ export async function summarizeTranscript(transcriptText) {
 
   try {
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${process.env.GEMINI_API_KEY}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": process.env.GEMINI_API_KEY,
+        },
         body: JSON.stringify({
           contents: [{ parts: [{ text: PROMPT_PREFIX + transcriptText }] }],
           generationConfig: { responseMimeType: "application/json" },

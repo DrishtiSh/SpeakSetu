@@ -135,11 +135,11 @@ Four flows make up the app. Captions are the hard one: final text within
    everyone leaves without that — because LiveKit calls the Node service's
    webhook with `room_finished`. Either path marks the room `ended`.
 2. Either path also asks Gemini for a summary with action items, built from
-   the call's saved chat + typed-speech messages — not yet from captioned
-   speech, so spoken audio that was never typed isn't in the summary (it is
-   in the transcript itself, which also pulls in `caption_segments`).
-   Skipped if `GEMINI_API_KEY` isn't set, or if nothing was said — a call
-   still has a transcript either way, just no summary.
+   the call's saved chat, typed-speech, and captioned speech, merged in
+   chronological order. Waits a few seconds first, since a caption's final
+   text can land slightly after the call-ended event that triggers this.
+   Skipped if `GEMINI_API_KEY` isn't set, or if nothing was said or typed —
+   a call still has a transcript either way, just no summary.
 3. The host, or anyone who was ever admitted into the call, can open the
    transcript + summary, search them, download the transcript as text.
 

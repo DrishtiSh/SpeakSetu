@@ -41,10 +41,17 @@ REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
 CAPTIONS_CHANNEL = "captions"
 STT_ENGINE = os.environ.get("STT_ENGINE", "faster_whisper")
 
+SAMPLE_RATE = 16000
+
 # How often to re-transcribe a still-growing segment for a draft caption,
 # while the speaker keeps talking. Short enough to feel live, long enough
 # that repeatedly re-transcribing the growing buffer doesn't saturate the CPU.
 DRAFT_INTERVAL_S = 2.0
+# Drafts only re-transcribe the tail of a long segment — re-transcribing the
+# whole growing clip every tick gets slower the longer someone talks, and
+# with multiple speakers sharing one CPU Whisper model per room, that delay
+# compounds until captions fall behind.
+DRAFT_WINDOW_SAMPLES = 10 * SAMPLE_RATE
 
 
 def speaker_id_for(participant: rtc.RemoteParticipant) -> str:
@@ -66,6 +73,13 @@ def prewarm(proc: JobProcess):
     proc.userdata["engine"] = get_engine(STT_ENGINE)
 
 
+def is_microphone(publication: rtc.TrackPublication) -> bool:
+    # Rejects screen-share audio (and anything else non-mic) — without this, a
+    # screen share's audio track can win the race to be captioned instead of
+    # the person's actual voice, if it happens to get subscribed first.
+    return publication.kind == rtc.TrackKind.KIND_AUDIO and publication.source == rtc.TrackSource.SOURCE_MICROPHONE
+
+
 async def entrypoint(ctx: JobContext):
     await ctx.connect()
     redis_client = redis.from_url(REDIS_URL)
@@ -73,11 +87,15 @@ async def entrypoint(ctx: JobContext):
     vad = ctx.proc.userdata["vad"]
     engine = ctx.proc.userdata["engine"]
     tasks: dict[str, asyncio.Task] = {}  # participant identity -> running caption task
+    # Shared by every speaker task in this room: the room's Whisper model is
+    # one CPU resource, so while a final (the version that gets saved) is
+    # transcribing, no speaker's draft competes with it for that model.
+    final_in_progress = asyncio.Event()
 
     def start_for(participant: rtc.RemoteParticipant, track: rtc.Track):
         if participant.identity not in tasks:
             tasks[participant.identity] = asyncio.create_task(
-                caption_speaker(participant, track, vad, engine, redis_client, livekit_room)
+                caption_speaker(participant, track, vad, engine, redis_client, livekit_room, final_in_progress)
             )
 
     def stop_for(participant: rtc.RemoteParticipant):
@@ -89,19 +107,35 @@ async def entrypoint(ctx: JobContext):
     # handler here is sync and hands off to asyncio.create_task itself.
     @ctx.room.on("track_subscribed")
     def on_track_subscribed(track: rtc.Track, publication: rtc.RemoteTrackPublication, participant: rtc.RemoteParticipant):
-        if track.kind == rtc.TrackKind.KIND_AUDIO:
+        if is_microphone(publication):
             start_for(participant, track)
+
+    @ctx.room.on("track_unsubscribed")
+    def on_track_unsubscribed(track: rtc.Track, publication: rtc.RemoteTrackPublication, participant: rtc.RemoteParticipant):
+        # A mic swap unpublishes the old track and republishes a new one under
+        # the same participant identity. Without this, the old task keeps
+        # running against its now-dead track, and start_for refuses the new
+        # track because that identity already "has" a task.
+        if is_microphone(publication):
+            stop_for(participant)
 
     @ctx.room.on("participant_disconnected")
     def on_participant_disconnected(participant: rtc.RemoteParticipant):
         stop_for(participant)
+        # Being a hidden participant, this agent doesn't make the room
+        # "non-empty" to itself — but it does to LiveKit, whose own
+        # empty-room timeout (and so the room_finished webhook) never fires
+        # while this agent stays connected. Once every real participant has
+        # left, there's nothing left to caption, so leave too.
+        if not ctx.room.remote_participants:
+            ctx.shutdown(reason="all participants left")
 
     # ctx.connect() auto-subscribes to every track already in the room by
     # default — those subscriptions can complete before the handlers above
     # are registered, so anything already subscribed needs a manual check too.
     for participant in ctx.room.remote_participants.values():
         for publication in participant.track_publications.values():
-            if publication.kind == rtc.TrackKind.KIND_AUDIO and publication.subscribed:
+            if is_microphone(publication) and publication.subscribed:
                 start_for(participant, publication.track)
 
 
@@ -112,9 +146,10 @@ async def caption_speaker(
     engine,
     redis_client,
     livekit_room: str,
+    final_in_progress: asyncio.Event,
 ):
     speaker_id = speaker_id_for(participant)
-    audio_stream = rtc.AudioStream(track=track, sample_rate=16000, num_channels=1)
+    audio_stream = rtc.AudioStream(track=track, sample_rate=SAMPLE_RATE, num_channels=1)
     vad_stream = vad.stream()
 
     async def feed_audio():
@@ -128,6 +163,18 @@ async def caption_speaker(
     draft_chunks: list[np.ndarray] = []
     last_draft_at = 0.0
     draft_task: asyncio.Task | None = None
+
+    async def run_final(samples, end_ms):
+        # Exclusive across every speaker in this room (see final_in_progress
+        # above) — a final matters more than any draft, so drafts yield to it
+        # rather than competing for the same CPU model at the same time.
+        final_in_progress.set()
+        try:
+            await transcribe_and_publish(
+                engine, redis_client, livekit_room, speaker_id, segment_id, samples, start_ms, end_ms, True
+            )
+        finally:
+            final_in_progress.clear()
 
     try:
         async for event in vad_stream:
@@ -146,8 +193,13 @@ async def caption_speaker(
                     continue
                 if draft_task and not draft_task.done():
                     continue  # previous draft still transcribing; skip this tick
+                if final_in_progress.is_set():
+                    continue  # a final (any speaker) is using the shared model right now
                 last_draft_at = now
                 samples = np.concatenate(draft_chunks)
+                if samples.size > DRAFT_WINDOW_SAMPLES:
+                    samples = samples[-DRAFT_WINDOW_SAMPLES:]
+                    draft_chunks = [samples]  # collapse so future ticks don't re-grow from the full history
                 draft_task = asyncio.create_task(
                     transcribe_and_publish(
                         engine, redis_client, livekit_room, speaker_id,
@@ -163,16 +215,17 @@ async def caption_speaker(
                         # now-stale draft call finishing after it.
                         await draft_task
                     samples = frame_to_float32(event.frames[0])
-                    end_ms = int(time.time() * 1000)
-                    await transcribe_and_publish(
-                        engine, redis_client, livekit_room, speaker_id,
-                        segment_id, samples, start_ms, end_ms, True,
-                    )
+                    await run_final(samples, int(time.time() * 1000))
                 segment_id = None
                 draft_chunks = []
                 draft_task = None
     except asyncio.CancelledError:
-        pass
+        # The track or participant went away mid-sentence (mic swap, or they
+        # left the call) — transcribe whatever was buffered as a final rather
+        # than silently dropping the last thing they said.
+        if segment_id and draft_chunks:
+            samples = np.concatenate(draft_chunks)
+            await run_final(samples, int(time.time() * 1000))
     finally:
         feed_task.cancel()
         if draft_task:

@@ -47,9 +47,10 @@ Calls, accounts and scheduling work end to end:
   and the hosted Sarvam engine are still to come.
 - **After the call**: a searchable transcript of chat, typed-speech, and
   captioned speech, downloadable as text, plus an AI summary with action
-  items (Gemini) — optional, generated automatically once a call ends if
-  `GEMINI_API_KEY` is set, skipped gracefully if it isn't. The summary
-  itself is still built from chat/typed-speech only, not yet from captions.
+  items (Gemini) built from all three, merged in chronological order —
+  optional, generated automatically a few seconds after a call ends (so the
+  last captions have time to save) if `GEMINI_API_KEY` is set, skipped
+  gracefully if it isn't.
 
 Postgres migrations (`api/src/db/migrations/`) run automatically on API
 startup — no separate migration step needed.

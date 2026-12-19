@@ -66,6 +66,7 @@ function ProfileCard() {
   const [spokenLanguage, setSpokenLanguage] = useState("en");
   const [captionLanguage, setCaptionLanguage] = useState("en");
   const [captionsEnabled, setCaptionsEnabled] = useState(true);
+  const [captionTextSize, setCaptionTextSize] = useState("md");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [saved, setSaved] = useState(false);
@@ -79,6 +80,7 @@ function ProfileCard() {
         setSpokenLanguage(data.spoken_language ?? "en");
         setCaptionLanguage(data.caption_settings?.language ?? data.spoken_language ?? "en");
         setCaptionsEnabled(data.caption_settings?.enabled ?? true);
+        setCaptionTextSize(data.caption_settings?.textSize ?? "md");
       })
       .catch(() => setLoadError(true))
       .finally(() => setLoading(false));
@@ -100,7 +102,7 @@ function ProfileCard() {
         body: JSON.stringify({
           displayName,
           spokenLanguage,
-          captionSettings: { language: captionLanguage, enabled: captionsEnabled },
+          captionSettings: { language: captionLanguage, enabled: captionsEnabled, textSize: captionTextSize },
         }),
       });
       const stored = getUser();
@@ -169,6 +171,30 @@ function ProfileCard() {
             />
           </button>
         </label>
+        <div>
+          <p className="mb-1.5 text-sm text-ink-600 dark:text-ink-300">Caption text size</p>
+          <div className="flex gap-1.5">
+            {[
+              { value: "sm", label: "Small" },
+              { value: "md", label: "Medium" },
+              { value: "lg", label: "Large" },
+            ].map(({ value, label }) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={captionTextSize === value}
+                onClick={() => setCaptionTextSize(value)}
+                className={`flex-1 rounded-lg border px-2 py-1.5 text-sm font-medium transition-colors ${
+                  captionTextSize === value
+                    ? "border-brand-600 bg-brand-600 text-white"
+                    : "border-ink-200 text-ink-600 hover:bg-ink-50 dark:border-ink-700 dark:text-ink-300 dark:hover:bg-ink-800"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
 
         {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
         {saved && <p className="text-sm text-emerald-700 dark:text-emerald-400">Saved.</p>}
