@@ -18,6 +18,31 @@ export function completeOAuth(raw) {
   return data;
 }
 
+// Starts "Connect calendar" / "Link Google/Microsoft" from the Account
+// page (api/src/routes/auth.js's POST /:provider/begin). A real form POST,
+// not a fetch — the resulting CSRF cookie needs to be set on a plain
+// top-level navigation to be first-party once the API and frontend are
+// ever on different sites — carrying this browser's own login token in
+// the body, not a query string anyone could put in a link and hand to
+// someone else: a URL built from it would have no way to prove who's
+// actually opening it, which is exactly the hijack /begin's own comment
+// describes.
+export function beginOauthFlow(provider, purpose) {
+  const form = document.createElement("form");
+  form.method = "POST";
+  form.action = `${API_BASE}/api/auth/${provider}/begin`;
+  form.style.display = "none";
+  for (const [name, value] of Object.entries({ token: getToken() ?? "", purpose })) {
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = name;
+    input.value = value;
+    form.appendChild(input);
+  }
+  document.body.appendChild(form);
+  form.submit();
+}
+
 export async function register({ email, password, displayName, spokenLanguage }) {
   const data = await apiFetch("/api/auth/register", {
     method: "POST",

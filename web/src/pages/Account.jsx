@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import { ArrowLeft, Save, KeyRound, Eye, EyeOff, Lock, CalendarDays, Link2 } from "lucide-react";
 import { apiFetch } from "../lib/api.js";
-import { getToken, getUser, setToken } from "../lib/auth.js";
+import { getToken, getUser, setToken, beginOauthFlow } from "../lib/auth.js";
 import { usePageTitle } from "../lib/usePageTitle.js";
 import Card from "../components/ui/Card.jsx";
 import Button from "../components/ui/Button.jsx";
@@ -217,8 +217,8 @@ const LOGIN_PROVIDERS = [
 ];
 
 // The manual, explicit way to attach a Google/Microsoft identity to this
-// account (api/src/routes/account.js's /identities/:provider/start +
-// api/src/routes/auth.js's handleLinkIdentityCallback) — the safe
+// account (lib/auth.js's beginOauthFlow + api/src/routes/auth.js's
+// POST /:provider/begin and handleLinkIdentityCallback) — the safe
 // alternative to the backend's automatic link-by-email on a fresh login,
 // which it refuses for Microsoft (and for an unverified Google email)
 // specifically to avoid an account-takeover vector ("nOAuth").
@@ -249,16 +249,10 @@ function LinkedAccountsCard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function link(provider) {
+  function link(provider) {
     setError(null);
     setLinkingProvider(provider);
-    try {
-      const { url } = await apiFetch(`/api/account/identities/${provider}/start`);
-      window.location.href = url;
-    } catch (err) {
-      setError(err.message);
-      setLinkingProvider(null);
-    }
+    beginOauthFlow(provider, "link_identity");
   }
 
   return (
@@ -302,11 +296,10 @@ const CALENDAR_PROVIDERS = [
   { id: "microsoft", label: "Outlook Calendar", Icon: MicrosoftIcon },
 ];
 
-// Connecting is a two-step redirect dance (see api/src/routes/account.js
-// and api/src/routes/auth.js): an authenticated fetch gets a one-time
-// provider URL (the user id rides inside its signed state, since the
-// eventual provider callback can't carry an Authorization header), then a
-// plain navigation takes the whole page there and back.
+// Connecting submits a hidden form straight to POST /api/auth/:provider/begin
+// with this browser's own login token (lib/auth.js's beginOauthFlow) — see
+// that route's comment in api/src/routes/auth.js for why it has to be a
+// real form POST and not a fetch-then-navigate through a URL.
 function CalendarCard() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
@@ -336,16 +329,10 @@ function CalendarCard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function connect(provider) {
+  function connect(provider) {
     setError(null);
     setConnectingProvider(provider);
-    try {
-      const { url } = await apiFetch(`/api/account/calendar/${provider}/start`);
-      window.location.href = url;
-    } catch (err) {
-      setError(err.message);
-      setConnectingProvider(null);
-    }
+    beginOauthFlow(provider, "calendar_connect");
   }
 
   async function disconnect(provider) {

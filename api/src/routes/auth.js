@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { Router } from "express";
+import express, { Router } from "express";
 
 import { pool } from "../db/pool.js";
 import {
@@ -12,13 +12,14 @@ import {
   signCalendarConnectState,
   signLinkIdentityState,
   verifyOauthState,
+  verifyJwt,
   blacklistToken,
   requireAuth,
 } from "../auth.js";
 import { sendMail } from "../mailer.js";
 import { PROVIDERS, isOauthConfigured, getAuthorizeUrl, exchangeCode, exchangeCodeForProfile } from "../oauth/providers.js";
 import { setOauthCsrfCookie, readOauthCsrfCookie, clearOauthCsrfCookie } from "../lib/cookies.js";
-import { encryptToken } from "../lib/crypto.js";
+import { encryptToken, isTokenEncryptionConfigured } from "../lib/crypto.js";
 
 const SPOKEN_LANGUAGES = ["en", "hi"];
 
@@ -138,12 +139,30 @@ authRouter.post("/reset-password", async (req, res) => {
     return res.status(400).json({ error: "reset_link_invalid" });
   }
 
+  // Successfully resetting the password via a link emailed to this
+  // address proves whoever just did this controls that inbox — the same
+  // bar findOrCreateOauthUser uses for a verified OAuth login. If the
+  // email wasn't already verified (e.g. this account was created by a
+  // Microsoft login that squatted someone else's address, or by plain
+  // registration that nobody's verified yet), check that before updating
+  // so any oauth_identities row already on it — an attacker's own linked
+  // login, or a connected calendar with its tokens — can be wiped: it was
+  // put there before anyone had proven ownership of this address, so it
+  // shouldn't survive the real owner proving it now. An already-verified
+  // account's linked logins are untouched.
+  const { rows: beforeRows } = await pool.query("SELECT email_verified FROM users WHERE id = $1", [decoded.sub]);
+  if (beforeRows.length === 0) return res.status(400).json({ error: "reset_link_invalid" });
+  const wasVerified = beforeRows[0].email_verified;
+
   const passwordHash = await hashPassword(password);
-  const { rowCount } = await pool.query(
-    "UPDATE users SET password_hash = $1, password_changed_at = $2 WHERE id = $3",
-    [passwordHash, new Date(), decoded.sub]
-  );
-  if (rowCount === 0) return res.status(400).json({ error: "reset_link_invalid" });
+  await pool.query("UPDATE users SET password_hash = $1, password_changed_at = $2, email_verified = true WHERE id = $3", [
+    passwordHash,
+    new Date(),
+    decoded.sub,
+  ]);
+  if (!wasVerified) {
+    await pool.query("DELETE FROM oauth_identities WHERE user_id = $1", [decoded.sub]);
+  }
 
   await blacklistToken(decoded); // the link is single-use
   res.json({ message: "Password updated. You can log in now." });
@@ -164,43 +183,57 @@ authRouter.get("/:provider/start", (req, res) => {
   res.redirect(getAuthorizeUrl(provider, signOauthState(next, csrf)));
 });
 
-// GET /api/auth/:provider/begin?token=... -> the second half of
-// calendar-connect/link-identity's two-step start (api/src/routes/account.js
-// mints `token`, a signed state with no csrf yet, from an *authenticated
-// fetch* — the only way to prove who's asking, since a plain navigation
-// can't carry an Authorization header). That fetch is cross-site once the
-// API and frontend end up on different sites, and a cookie set on a
-// cross-site fetch response is third-party — many browsers block it
-// outright regardless of SameSite. So that first step hands back a link to
-// here instead of setting the cookie itself: this route is reached by a
-// plain top-level navigation to the API's own domain (same as login's own
-// /:provider/start above), which is exactly where a cookie this API
-// issues is safely first-party. This is where the csrf value actually
-// gets minted, cookied, and folded into a fresh, now-complete state before
-// finally redirecting to the provider.
-authRouter.get("/:provider/begin", (req, res) => {
+// POST /api/auth/:provider/begin -> the second half of calendar-connect/
+// identity-link. Must be a POST with the requester's own login token in
+// the body, not a GET with any id in the query string: a GET link,
+// wherever its userId came from, can be opened by ANYONE — including a
+// victim an attacker sends it to — and whoever opens it gets a fresh,
+// correctly-matching CSRF cookie in THEIR OWN browser, since the cookie
+// and the state are minted together on whatever request arrives here.
+// That's exactly the hijack the CSRF cookie was built to stop, just moved
+// one step earlier: the attacker gets their own calendar-connect link (or
+// link-identity link) from the Account page, sends the raw URL to a
+// victim, and the victim's own approval on Google's real consent screen
+// would otherwise end up saved onto the attacker's account.
+//
+// The fix is to make this route re-authenticate whoever's actually
+// navigating, the same way requireAuth does elsewhere — just via a form
+// body instead of an Authorization header, since a real page navigation
+// (needed so the CSRF cookie below is first-party, not third-party; see
+// the two /start routes in routes/account.js) can't carry a custom
+// header. The Account page submits a hidden form directly with its own
+// login token (web/src/lib/auth.js's beginOauthFlow) — a URL an attacker
+// could construct or share never contains it, since only the already-
+// logged-in browser holds it (localStorage), so there's no token value an
+// attacker can put in a link for someone else's browser to submit.
+authRouter.post("/:provider/begin", express.urlencoded({ extended: false }), async (req, res) => {
   const { provider } = req.params;
-  const { token } = req.query;
   const frontendUrl = process.env.CORS_ORIGIN ?? "http://localhost:5173";
+  const { token, purpose } = req.body ?? {};
+  const calendar = purpose === "calendar_connect";
+  const errUrl =
+    calendar
+      ? `${frontendUrl}/account?calendarError=1`
+      : purpose === "link_identity"
+        ? `${frontendUrl}/account?linkError=1`
+        : `${frontendUrl}/?oauthError=1`;
 
-  if (!PROVIDERS[provider] || typeof token !== "string") {
-    return res.redirect(`${frontendUrl}/?oauthError=1`);
+  if (!PROVIDERS[provider] || (!calendar && purpose !== "link_identity")) {
+    return res.redirect(errUrl);
   }
+  if (!isOauthConfigured(provider)) return res.redirect(errUrl);
+  if (calendar && !isTokenEncryptionConfigured()) return res.redirect(errUrl);
 
   let decoded;
   try {
-    decoded = verifyOauthState(token);
+    decoded = await verifyJwt(typeof token === "string" ? token : "");
   } catch {
-    return res.redirect(`${frontendUrl}/?oauthError=1`);
-  }
-  if (decoded.purpose !== "calendar_connect" && decoded.purpose !== "link_identity") {
-    return res.redirect(`${frontendUrl}/?oauthError=1`);
+    return res.redirect(errUrl);
   }
 
   const csrf = crypto.randomUUID();
   setOauthCsrfCookie(res, csrf);
-  const calendar = decoded.purpose === "calendar_connect";
-  const state = calendar ? signCalendarConnectState(decoded.userId, csrf) : signLinkIdentityState(decoded.userId, csrf);
+  const state = calendar ? signCalendarConnectState(decoded.sub, csrf) : signLinkIdentityState(decoded.sub, csrf);
   res.redirect(getAuthorizeUrl(provider, state, { calendar }));
 });
 
