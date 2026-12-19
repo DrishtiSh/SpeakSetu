@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { Router } from "express";
+import { rateLimit } from "express-rate-limit";
 import { AccessToken } from "livekit-server-sdk";
 
 import { pool } from "../db/pool.js";
@@ -8,18 +9,31 @@ import { isUuid, isEmail } from "../lib/validate.js";
 import { getIo } from "../io.js";
 import { sendMail } from "../mailer.js";
 import { refreshAccessToken, createCalendarEvent } from "../oauth/providers.js";
+import { encryptToken, decryptToken } from "../lib/crypto.js";
 
 export const roomsRouter = Router();
 roomsRouter.use(requireAuth);
 
+// Formats a scheduled time for the plain-text invite email. The server has
+// no idea what time zone the recipient is in, so this states UTC
+// explicitly rather than silently using the server's own local time zone
+// (what toLocaleString() would do) — which on a self-hosted deployment is
+// whatever zone the host machine happens to be set to, not the invitee's.
+function formatInviteTime(iso) {
+  return `${new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(new Date(iso))} UTC`;
+}
+
 // If the host has connected a calendar (Account page), this call also
 // becomes a real event with the invitees as attendees — the provider sends
-// its own calendar invite/ICS, on top of (not instead of) the plain email
-// above. A host can have at most one calendar connected at a time in
-// practice (the UI offers one "Connect" action per provider), so the first
-// row with calendar tokens is the one to use.
+// its own calendar invite/ICS, which the caller uses to skip sending a
+// second, duplicate invite email for the same people (see POST / below).
+// A host can have at most one calendar connected at a time in practice
+// (the UI offers one "Connect" action per provider), so the first row with
+// calendar tokens is the one to use. Returns whether an event was actually
+// created — never throws past the caller, which treats any failure here as
+// "fall back to emailing them instead."
 async function createCalendarEventForRoom(hostId, room, attendeeEmails, joinUrl) {
-  if (attendeeEmails.length === 0) return;
+  if (attendeeEmails.length === 0) return false;
 
   const { rows } = await pool.query(
     `SELECT provider, calendar_access_token, calendar_refresh_token, calendar_token_expires_at
@@ -27,17 +41,18 @@ async function createCalendarEventForRoom(hostId, room, attendeeEmails, joinUrl)
     [hostId]
   );
   const identity = rows[0];
-  if (!identity) return;
+  if (!identity) return false;
 
-  let accessToken = identity.calendar_access_token;
+  let accessToken = identity.calendar_access_token ? decryptToken(identity.calendar_access_token) : null;
+  const refreshToken = decryptToken(identity.calendar_refresh_token);
   const expiresAt = identity.calendar_token_expires_at ? new Date(identity.calendar_token_expires_at) : null;
   if (!accessToken || !expiresAt || expiresAt.getTime() < Date.now() + 60_000) {
-    const refreshed = await refreshAccessToken(identity.provider, identity.calendar_refresh_token);
+    const refreshed = await refreshAccessToken(identity.provider, refreshToken);
     accessToken = refreshed.accessToken;
     await pool.query(
       `UPDATE oauth_identities SET calendar_access_token = $1, calendar_refresh_token = $2, calendar_token_expires_at = $3
        WHERE user_id = $4 AND provider = $5`,
-      [accessToken, refreshed.refreshToken, new Date(Date.now() + refreshed.expiresIn * 1000), hostId, identity.provider]
+      [encryptToken(accessToken), encryptToken(refreshed.refreshToken), new Date(Date.now() + refreshed.expiresIn * 1000), hostId, identity.provider]
     );
   }
 
@@ -51,12 +66,26 @@ async function createCalendarEventForRoom(hostId, room, attendeeEmails, joinUrl)
     endISO,
     attendees: attendeeEmails,
   });
+  return true;
 }
 
 // Caps how many bare-email invites one request can create — the route is
 // already behind requireAuth, so this is a mild backstop against someone
 // using the invite box to mail-bomb a long list, not the main defense.
 const MAX_INVITE_EMAILS = 20;
+
+// Creating a call sends real email (and, with a calendar connected, a real
+// calendar invite) to everyone invited — without a per-account limit,
+// repeatedly creating calls with new invite lists would be an easy way to
+// use this server to spam arbitrary addresses.
+const createRoomLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user.id,
+  message: { error: "rate_limited_1h" },
+});
 
 // Every :id below is a room id — reject non-UUID-shaped ones up front so a
 // mistyped link (e.g. /rooms/abc/lobby) gets a clean 404 instead of an
@@ -67,7 +96,7 @@ roomsRouter.param("id", (req, res, next, id) => {
 });
 
 // POST /api/rooms -> { title, scheduledFor?, requireAdmission?, participantIds?, inviteEmails? } => room
-roomsRouter.post("/", async (req, res) => {
+roomsRouter.post("/", createRoomLimiter, async (req, res) => {
   const { title, scheduledFor, requireAdmission, participantIds, inviteEmails } = req.body ?? {};
   if (!title || typeof title !== "string" || !title.trim()) {
     return res.status(400).json({ error: "call_name_required" });
@@ -79,6 +108,13 @@ roomsRouter.post("/", async (req, res) => {
     const when = Date.parse(scheduledFor);
     if (Number.isNaN(when)) return res.status(400).json({ error: "invalid_date" });
     if (when < Date.now() - 60_000) return res.status(400).json({ error: "date_in_past" });
+  }
+  // A guest identity is throwaway and disposable — letting one mail
+  // arbitrary addresses would make this server an easy spam relay for
+  // anyone willing to join as a guest first. Inviting an existing account
+  // by id is unaffected (bounded by needing a real, searchable user id).
+  if (req.user.isGuest && Array.isArray(inviteEmails) && inviteEmails.length > 0) {
+    return res.status(403).json({ error: "guests_cannot_invite_by_email" });
   }
 
   const livekitRoom = `room-${crypto.randomUUID()}`;
@@ -159,23 +195,22 @@ roomsRouter.post("/", async (req, res) => {
     const { rows: hostRows } = await pool.query("SELECT display_name FROM users WHERE id = $1", [req.user.id]);
     const hostDisplayName = hostRows[0]?.display_name ?? req.user.displayName;
     const joinUrl = `${process.env.CORS_ORIGIN ?? "http://localhost:5173"}/rooms/${room.id}/lobby`;
-    const whenLine = room.scheduled_for ? `\n\nScheduled for ${new Date(room.scheduled_for).toLocaleString()}.` : "";
+    const whenLine = room.scheduled_for ? `\n\nScheduled for ${formatInviteTime(room.scheduled_for)}.` : "";
     const mailBody = (name) =>
       `Hi${name ? ` ${name}` : ""},\n\n${hostDisplayName} invited you to join "${room.title}" on SpeakSetu.\n\nJoin here: ${joinUrl}${whenLine}`;
     const mailSubject = `${hostDisplayName} invited you to "${room.title}"`;
 
-    const sends = bareEmailInvites.map((email) => sendMail({ to: email, subject: mailSubject, text: mailBody() }));
     const attendeeEmails = [...bareEmailInvites];
-
+    let invitedUsers = [];
     if (invitedUserIds.size > 0) {
       // Real-time "you've been invited" — every connected socket joins a
-      // per-user room (sockets/index.js), so a REST route can reach them
-      // too — plus an email, same as a bare-email invite gets.
+      // per-user room (sockets/index.js), so a REST route can reach them too.
       const io = getIo();
-      const { rows: invitedUsers } = await pool.query(
-        "SELECT id, email, display_name FROM users WHERE id = ANY($1::uuid[])",
-        [[...invitedUserIds]]
-      );
+      const { rows } = await pool.query("SELECT id, email, display_name FROM users WHERE id = ANY($1::uuid[])", [
+        [...invitedUserIds],
+      ]);
+      invitedUsers = rows;
+      attendeeEmails.push(...rows.map((u) => u.email));
       for (const u of invitedUsers) {
         if (io) {
           io.to(`user:${u.id}`).emit("invited", {
@@ -185,26 +220,32 @@ roomsRouter.post("/", async (req, res) => {
             scheduledFor: room.scheduled_for,
           });
         }
-        sends.push(sendMail({ to: u.email, subject: mailSubject, text: mailBody(u.display_name) }));
-        attendeeEmails.push(u.email);
       }
     }
 
-    // The room's already created at this point — a bad address or a flaky
-    // SMTP server shouldn't turn into a 500 for a call that exists fine.
-    const results = await Promise.allSettled(sends);
-    for (const r of results) {
-      if (r.status === "rejected") console.error("[rooms] invite email failed:", r.reason);
-    }
-
-    // Best-effort, same reasoning: if the host has connected a calendar,
-    // also put this on it as a real event with the invitees as attendees —
-    // but a provider hiccup here should never affect the room that already
-    // exists.
+    // If the host has a calendar connected, try putting this on it first —
+    // best-effort, since a provider hiccup here should never affect the
+    // room that already exists.
+    let calendarNotified = false;
     try {
-      await createCalendarEventForRoom(req.user.id, room, attendeeEmails, joinUrl);
+      calendarNotified = await createCalendarEventForRoom(req.user.id, room, attendeeEmails, joinUrl);
     } catch (err) {
       console.error("[rooms] calendar event creation failed:", err.message);
+    }
+
+    // Google/Microsoft send their own invite (and ICS) to every attendee
+    // once that event exists — skip our own email for them so nobody gets
+    // invited twice. Only falls back to emailing everyone when the
+    // calendar attempt didn't happen or failed.
+    if (!calendarNotified) {
+      const sends = [
+        ...bareEmailInvites.map((email) => sendMail({ to: email, subject: mailSubject, text: mailBody() })),
+        ...invitedUsers.map((u) => sendMail({ to: u.email, subject: mailSubject, text: mailBody(u.display_name) })),
+      ];
+      const results = await Promise.allSettled(sends);
+      for (const r of results) {
+        if (r.status === "rejected") console.error("[rooms] invite email failed:", r.reason);
+      }
     }
   }
 

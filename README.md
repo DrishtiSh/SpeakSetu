@@ -28,14 +28,22 @@ Calls, accounts and scheduling work end to end:
 
 - **Accounts**: sign-in/register (JWT, Redis-backed logout blacklisting),
   guest join with no account needed, rename, change/forgot/reset password
-  (changing or resetting a password logs out every other session).
+  (changing or resetting a password logs out every other session),
+  "Continue with Google/Microsoft" sign-in, and linking either to an
+  existing account from Account settings.
 - **Calls**: LiveKit video/audio with mute and camera controls, a lobby with
   a live camera/mic preview before joining, host admission (admit/deny),
   co-hosts, mute/remove participants, reactions, raised hands, chat and
   typed speech over Socket.IO. A LiveKit webhook marks a call ended if
   everyone leaves without the host pressing "End call."
-- **Scheduling**: create a call now or for later, invite people by name,
-  edit or cancel a scheduled call, add it to a calendar.
+- **Scheduling**: create a call now or for later, invite people by name or
+  by typing any email (an account-less invitee just gets emailed, and sees
+  the call on their dashboard once they do sign up — but doesn't skip the
+  lobby, since we never verify that they actually own that address), edit
+  or cancel a scheduled call. A host who connects Google/Outlook Calendar
+  (Account settings) also gets invited calls added as real calendar events,
+  with invitees as attendees — otherwise they just get it by email and an
+  `.ics` download.
 - **Dashboard**: your calls (upcoming/live first, past calls collapsed) and
   an upcoming-calls sidebar.
 - **Live captions (English)**: the `captions/` Python service joins each
@@ -54,6 +62,15 @@ Calls, accounts and scheduling work end to end:
 
 Postgres migrations (`api/src/db/migrations/`) run automatically on API
 startup — no separate migration step needed.
+
+**Google Calendar, while your Google Cloud project is in "Testing" mode:**
+`calendar.events` is a sensitive scope, so until the OAuth consent screen is
+submitted for verification (not required for self-hosting/personal use —
+only if you want it to work for arbitrary Google accounts without each one
+being added as a test user), Google caps refresh tokens at 7 days and shows
+an "unverified app" warning on the consent screen. Fine for a demo or a
+self-hosted instance with a short, known list of users; a connected
+calendar will just need reconnecting roughly weekly otherwise.
 
 ## Running it locally
 

@@ -36,7 +36,11 @@ if (missing.length > 0) {
 }
 
 const app = express();
-app.use(cors({ origin: process.env.CORS_ORIGIN ?? "http://localhost:5173" }));
+// credentials: true lets the OAuth CSRF cookie (api/src/lib/cookies.js)
+// round-trip through a cross-origin fetch from the frontend — needed for
+// the calendar-connect and identity-link "start" endpoints, which return
+// JSON for the frontend to navigate with rather than redirecting directly.
+app.use(cors({ origin: process.env.CORS_ORIGIN ?? "http://localhost:5173", credentials: true }));
 
 // Mounted ahead of express.json(): LiveKit signs the raw request body, and
 // the webhook route parses it itself (see routes/webhooks.js) — by the time

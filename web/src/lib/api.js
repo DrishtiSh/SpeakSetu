@@ -45,6 +45,9 @@ const ERROR_MESSAGES = {
   rate_limited_1h: "Too many attempts. Wait an hour and try again.",
   not_found: "We couldn't find that.",
   server_error: "Something went wrong on our side. Try again.",
+  guests_cannot_invite_by_email: "Guests can't invite people by email. Create an account to do that.",
+  oauth_not_configured: "That sign-in option isn't set up on this server yet.",
+  calendar_not_configured: "Calendar connections aren't set up on this server yet.",
 };
 const GENERIC_ERROR_MESSAGE = "Something went wrong. Try again.";
 
@@ -62,6 +65,10 @@ export async function apiFetch(path, options = {}) {
   let res;
   try {
     res = await fetch(`${API_BASE}${path}`, {
+      // Needed for the OAuth CSRF cookie (api/src/lib/cookies.js) to
+      // round-trip on the calendar-connect/identity-link "start" calls,
+      // which return JSON rather than redirecting directly.
+      credentials: "include",
       headers: {
         "Content-Type": "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),

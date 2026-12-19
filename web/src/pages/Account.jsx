@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import { ArrowLeft, Save, KeyRound, Eye, EyeOff, Lock, CalendarDays } from "lucide-react";
+import { ArrowLeft, Save, KeyRound, Eye, EyeOff, Lock, CalendarDays, Link2 } from "lucide-react";
 import { apiFetch } from "../lib/api.js";
 import { getToken, getUser, setToken } from "../lib/auth.js";
 import { usePageTitle } from "../lib/usePageTitle.js";
@@ -52,6 +52,7 @@ export default function Account() {
         ) : (
           <>
             <ProfileCard />
+            <LinkedAccountsCard />
             <CalendarCard />
             <PasswordCard />
           </>
@@ -206,6 +207,92 @@ function ProfileCard() {
           Save changes
         </Button>
       </form>
+    </Card>
+  );
+}
+
+const LOGIN_PROVIDERS = [
+  { id: "google", label: "Google", Icon: GoogleIcon },
+  { id: "microsoft", label: "Microsoft", Icon: MicrosoftIcon },
+];
+
+// The manual, explicit way to attach a Google/Microsoft identity to this
+// account (api/src/routes/account.js's /identities/:provider/start +
+// api/src/routes/auth.js's handleLinkIdentityCallback) — the safe
+// alternative to the backend's automatic link-by-email on a fresh login,
+// which it refuses for Microsoft (and for an unverified Google email)
+// specifically to avoid an account-takeover vector ("nOAuth").
+function LinkedAccountsCard() {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const [linked, setLinked] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [linkingProvider, setLinkingProvider] = useState(null);
+  const [error, setError] = useState(null);
+
+  function refresh() {
+    return apiFetch("/api/account/identities")
+      .then((d) => setLinked(d.linked))
+      .catch(() => {});
+  }
+
+  useEffect(() => {
+    refresh().finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    if (params.get("linked")) refresh();
+    if (params.get("linkError")) setError("Couldn't link that account. Try again.");
+    if (params.get("linked") || params.get("linkError")) {
+      navigate("/account", { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function link(provider) {
+    setError(null);
+    setLinkingProvider(provider);
+    try {
+      const { url } = await apiFetch(`/api/account/identities/${provider}/start`);
+      window.location.href = url;
+    } catch (err) {
+      setError(err.message);
+      setLinkingProvider(null);
+    }
+  }
+
+  return (
+    <Card className="p-6">
+      <h2 className="flex items-center gap-2 text-base font-semibold text-ink-900 dark:text-white">
+        <Link2 className="h-4 w-4" aria-hidden="true" />
+        Linked accounts
+      </h2>
+      <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">
+        Link Google or Microsoft so you can log in with it next time.
+      </p>
+      {error && <p className="mt-3 text-sm text-rose-600 dark:text-rose-400">{error}</p>}
+      {!loading && (
+        <div className="mt-4 space-y-2.5">
+          {LOGIN_PROVIDERS.map(({ id, label, Icon }) => (
+            <div
+              key={id}
+              className="flex items-center justify-between rounded-lg border border-ink-200 px-3 py-2.5 dark:border-ink-700"
+            >
+              <span className="flex items-center gap-2 text-sm font-medium text-ink-800 dark:text-ink-100">
+                <Icon className="h-4 w-4 shrink-0" />
+                {label}
+              </span>
+              {linked.includes(id) ? (
+                <span className="text-sm text-ink-600 dark:text-ink-400">Linked</span>
+              ) : (
+                <Button variant="secondary" size="sm" loading={linkingProvider === id} onClick={() => link(id)}>
+                  Link
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </Card>
   );
 }

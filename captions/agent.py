@@ -53,6 +53,12 @@ DRAFT_INTERVAL_S = 2.0
 # compounds until captions fall behind.
 DRAFT_WINDOW_SAMPLES = 10 * SAMPLE_RATE
 
+# How long to wait, once the room looks empty, before actually leaving.
+# LiveKit doesn't send this agent back into a room that still exists, so if
+# the one remaining person's reload/reconnect looks (briefly) like an empty
+# room, leaving immediately would silence captions for the rest of the call.
+EMPTY_ROOM_GRACE_S = 30
+
 
 def speaker_id_for(participant: rtc.RemoteParticipant) -> str:
     # Identities are "<userId>" or "<userId>:<tabId>" (api/src/routes/rooms.js
@@ -73,6 +79,27 @@ def prewarm(proc: JobProcess):
     proc.userdata["engine"] = get_engine(STT_ENGINE)
 
 
+class FinalInProgressCounter:
+    """How many finals are transcribing right now, across every speaker in
+    a room. A plain asyncio.Event can't represent "more than one" — if two
+    speakers both finish speaking at nearly the same moment, the first
+    final's `decrement` (previously Event.clear()) would wrongly report the
+    shared Whisper model as free while the second final is still using it.
+    """
+
+    def __init__(self):
+        self._count = 0
+
+    def is_set(self) -> bool:
+        return self._count > 0
+
+    def increment(self):
+        self._count += 1
+
+    def decrement(self):
+        self._count = max(0, self._count - 1)
+
+
 def is_microphone(publication: rtc.TrackPublication) -> bool:
     # Rejects screen-share audio (and anything else non-mic) — without this, a
     # screen share's audio track can win the race to be captioned instead of
@@ -90,7 +117,30 @@ async def entrypoint(ctx: JobContext):
     # Shared by every speaker task in this room: the room's Whisper model is
     # one CPU resource, so while a final (the version that gets saved) is
     # transcribing, no speaker's draft competes with it for that model.
-    final_in_progress = asyncio.Event()
+    # A counter, not a plain asyncio.Event — two speakers can finish at the
+    # same moment, and a bare Event's clear() from whichever final finishes
+    # first would wrongly tell everyone else the model is free while the
+    # second final is still using it.
+    final_in_progress = FinalInProgressCounter()
+    shutdown_task: asyncio.Task | None = None
+
+    def cancel_pending_shutdown():
+        nonlocal shutdown_task
+        if shutdown_task and not shutdown_task.done():
+            shutdown_task.cancel()
+        shutdown_task = None
+
+    async def shutdown_after_grace():
+        try:
+            await asyncio.sleep(EMPTY_ROOM_GRACE_S)
+            ctx.shutdown(reason="all participants left")
+        except asyncio.CancelledError:
+            pass  # someone (re)joined before the grace period elapsed
+
+    def schedule_shutdown_if_empty():
+        nonlocal shutdown_task
+        if not ctx.room.remote_participants:
+            shutdown_task = asyncio.create_task(shutdown_after_grace())
 
     def start_for(participant: rtc.RemoteParticipant, track: rtc.Track):
         if participant.identity not in tasks:
@@ -119,6 +169,13 @@ async def entrypoint(ctx: JobContext):
         if is_microphone(publication):
             stop_for(participant)
 
+    @ctx.room.on("participant_connected")
+    def on_participant_connected(_participant: rtc.RemoteParticipant):
+        # The room briefly looked empty (e.g. the last remaining person
+        # reloading) and might have a shutdown pending from that — someone's
+        # here now, so don't leave after all.
+        cancel_pending_shutdown()
+
     @ctx.room.on("participant_disconnected")
     def on_participant_disconnected(participant: rtc.RemoteParticipant):
         stop_for(participant)
@@ -126,9 +183,12 @@ async def entrypoint(ctx: JobContext):
         # "non-empty" to itself — but it does to LiveKit, whose own
         # empty-room timeout (and so the room_finished webhook) never fires
         # while this agent stays connected. Once every real participant has
-        # left, there's nothing left to caption, so leave too.
-        if not ctx.room.remote_participants:
-            ctx.shutdown(reason="all participants left")
+        # left, there's nothing left to caption — but wait out a short grace
+        # period first: LiveKit doesn't send this agent back into a room
+        # that still exists, so leaving immediately on what's actually just
+        # the last person's reload/reconnect would silence captions for the
+        # rest of the call.
+        schedule_shutdown_if_empty()
 
     # ctx.connect() auto-subscribes to every track already in the room by
     # default — those subscriptions can complete before the handlers above
@@ -146,7 +206,7 @@ async def caption_speaker(
     engine,
     redis_client,
     livekit_room: str,
-    final_in_progress: asyncio.Event,
+    final_in_progress: FinalInProgressCounter,
 ):
     speaker_id = speaker_id_for(participant)
     audio_stream = rtc.AudioStream(track=track, sample_rate=SAMPLE_RATE, num_channels=1)
@@ -164,17 +224,25 @@ async def caption_speaker(
     last_draft_at = 0.0
     draft_task: asyncio.Task | None = None
 
+    # Mirrors draft_chunks but is never truncated to the trailing window —
+    # draft_chunks gets collapsed to DRAFT_WINDOW_SAMPLES every time a draft
+    # actually fires, so past that point it no longer holds this segment's
+    # full audio. Kept only for the CancelledError cleanup below, so a
+    # disconnect mid-sentence can still transcribe everything said so far,
+    # not just the last 10 seconds of it.
+    full_chunks: list[np.ndarray] = []
+
     async def run_final(samples, end_ms):
         # Exclusive across every speaker in this room (see final_in_progress
         # above) — a final matters more than any draft, so drafts yield to it
         # rather than competing for the same CPU model at the same time.
-        final_in_progress.set()
+        final_in_progress.increment()
         try:
             await transcribe_and_publish(
                 engine, redis_client, livekit_room, speaker_id, segment_id, samples, start_ms, end_ms, True
             )
         finally:
-            final_in_progress.clear()
+            final_in_progress.decrement()
 
     try:
         async for event in vad_stream:
@@ -182,12 +250,15 @@ async def caption_speaker(
                 segment_id = str(uuid.uuid4())
                 start_ms = int(time.time() * 1000)
                 draft_chunks = [frame_to_float32(f) for f in event.frames]
+                full_chunks = list(draft_chunks)
                 last_draft_at = time.time()
 
             elif event.type == vad_module.VADEventType.INFERENCE_DONE:
                 if not segment_id or not event.speaking:
                     continue
-                draft_chunks.extend(frame_to_float32(f) for f in event.frames)
+                new_frames = [frame_to_float32(f) for f in event.frames]
+                draft_chunks.extend(new_frames)
+                full_chunks.extend(new_frames)
                 now = time.time()
                 if now - last_draft_at < DRAFT_INTERVAL_S:
                     continue
@@ -218,13 +289,16 @@ async def caption_speaker(
                     await run_final(samples, int(time.time() * 1000))
                 segment_id = None
                 draft_chunks = []
+                full_chunks = []
                 draft_task = None
     except asyncio.CancelledError:
         # The track or participant went away mid-sentence (mic swap, or they
         # left the call) — transcribe whatever was buffered as a final rather
-        # than silently dropping the last thing they said.
-        if segment_id and draft_chunks:
-            samples = np.concatenate(draft_chunks)
+        # than silently dropping the last thing they said. Uses full_chunks,
+        # not draft_chunks, so a long segment cut off here still includes its
+        # start, not just the trailing 10-second draft window.
+        if segment_id and full_chunks:
+            samples = np.concatenate(full_chunks)
             await run_final(samples, int(time.time() * 1000))
     finally:
         feed_task.cancel()

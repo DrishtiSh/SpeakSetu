@@ -1,7 +1,10 @@
+import crypto from "node:crypto";
 import { Router } from "express";
 import { pool } from "../db/pool.js";
-import { hashPassword, comparePassword, requireAuth, signToken, signCalendarConnectState } from "../auth.js";
+import { hashPassword, comparePassword, requireAuth, signToken, signCalendarConnectState, signLinkIdentityState } from "../auth.js";
 import { PROVIDERS, isOauthConfigured, getAuthorizeUrl } from "../oauth/providers.js";
+import { setOauthCsrfCookie } from "../lib/cookies.js";
+import { isTokenEncryptionConfigured } from "../lib/crypto.js";
 
 export const accountRouter = Router();
 accountRouter.use(requireAuth);
@@ -18,13 +21,20 @@ accountRouter.get("/calendar", async (req, res) => {
 // GET /api/account/calendar/:provider/start -> { url } for the frontend to
 // navigate to. A separate, authenticated step from the redirect itself —
 // the eventual provider callback can't carry an Authorization header, so
-// this is where the user id gets bound into the signed state instead.
+// this is where the user id gets bound into the signed state instead. Also
+// sets the CSRF cookie the callback checks the state against (see
+// api/src/lib/cookies.js) — without it, someone could send another person
+// a "Connect calendar" link carrying the sender's own state, and have that
+// person's calendar access saved onto the sender's account instead.
 accountRouter.get("/calendar/:provider/start", (req, res) => {
   const { provider } = req.params;
   if (!PROVIDERS[provider]) return res.status(404).json({ error: "not_found" });
   if (!isOauthConfigured(provider)) return res.status(503).json({ error: "oauth_not_configured" });
+  if (!isTokenEncryptionConfigured()) return res.status(503).json({ error: "calendar_not_configured" });
 
-  const state = signCalendarConnectState(req.user.id);
+  const csrf = crypto.randomUUID();
+  setOauthCsrfCookie(res, csrf);
+  const state = signCalendarConnectState(req.user.id, csrf);
   res.json({ url: getAuthorizeUrl(provider, state, { calendar: true }) });
 });
 
@@ -39,6 +49,29 @@ accountRouter.post("/calendar/:provider/disconnect", async (req, res) => {
     [provider, req.user.id]
   );
   res.status(204).end();
+});
+
+// GET /api/account/identities -> which providers are linked for login
+accountRouter.get("/identities", async (req, res) => {
+  const { rows } = await pool.query("SELECT provider FROM oauth_identities WHERE user_id = $1", [req.user.id]);
+  res.json({ linked: rows.map((r) => r.provider) });
+});
+
+// GET /api/account/identities/:provider/start -> { url }. The explicit,
+// manual way to attach a Google/Microsoft identity to the account you're
+// already logged into — the safe alternative to auto-linking by email,
+// which routes/auth.js's findOrCreateOauthUser refuses for Microsoft (and
+// for an unverified Google email) specifically to avoid the "nOAuth"
+// account-takeover vector.
+accountRouter.get("/identities/:provider/start", (req, res) => {
+  const { provider } = req.params;
+  if (!PROVIDERS[provider]) return res.status(404).json({ error: "not_found" });
+  if (!isOauthConfigured(provider)) return res.status(503).json({ error: "oauth_not_configured" });
+
+  const csrf = crypto.randomUUID();
+  setOauthCsrfCookie(res, csrf);
+  const state = signLinkIdentityState(req.user.id, csrf);
+  res.json({ url: getAuthorizeUrl(provider, state) });
 });
 
 accountRouter.get("/", async (req, res) => {

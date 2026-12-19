@@ -24,7 +24,15 @@ export const PROVIDERS = {
       if (!res.ok) throw new Error(`google userinfo failed: ${res.status}`);
       const data = await res.json();
       if (!data.email) throw new Error("google account has no email");
-      return { providerUserId: data.sub, email: data.email.toLowerCase(), displayName: data.name ?? data.email };
+      return {
+        providerUserId: data.sub,
+        email: data.email.toLowerCase(),
+        displayName: data.name ?? data.email,
+        // Google itself vouches this address belongs to whoever just
+        // authenticated — the one signal findOrCreateOauthUser trusts
+        // enough to link to an existing password account by email.
+        emailVerified: data.email_verified === true || data.email_verified === "true",
+      };
     },
     async createEvent(accessToken, { summary, description, startISO, endISO, attendees }) {
       const res = await fetch("https://www.googleapis.com/calendar/v3/events?sendUpdates=all", {
@@ -63,7 +71,17 @@ export const PROVIDERS = {
       // accounts leave `mail` null and only set `userPrincipalName`.
       const email = data.mail ?? data.userPrincipalName;
       if (!email) throw new Error("microsoft account has no email");
-      return { providerUserId: data.id, email: email.toLowerCase(), displayName: data.displayName ?? email };
+      return {
+        providerUserId: data.id,
+        email: email.toLowerCase(),
+        displayName: data.displayName ?? email,
+        // Microsoft Graph has no equivalent of Google's email_verified —
+        // on the "common" tenant, mail/userPrincipalName are whatever that
+        // tenant's own admin set, so never trusted for linking by email
+        // (the "nOAuth" account-takeover vector: anyone can stand up their
+        // own tenant and set a user's email to someone else's address).
+        emailVerified: false,
+      };
     },
     async createEvent(accessToken, { summary, description, startISO, endISO, attendees }) {
       // Graph wants a local-format datetime paired with a separate

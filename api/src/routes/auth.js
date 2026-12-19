@@ -15,6 +15,8 @@ import {
 } from "../auth.js";
 import { sendMail } from "../mailer.js";
 import { PROVIDERS, isOauthConfigured, getAuthorizeUrl, exchangeCode, exchangeCodeForProfile } from "../oauth/providers.js";
+import { setOauthCsrfCookie, readOauthCsrfCookie, clearOauthCsrfCookie } from "../lib/cookies.js";
+import { encryptToken } from "../lib/crypto.js";
 
 const SPOKEN_LANGUAGES = ["en", "hi"];
 
@@ -155,7 +157,9 @@ authRouter.get("/:provider/start", (req, res) => {
   if (!isOauthConfigured(provider)) return res.status(503).json({ error: "oauth_not_configured" });
 
   const next = typeof req.query.next === "string" && req.query.next ? req.query.next : null;
-  res.redirect(getAuthorizeUrl(provider, signOauthState(next)));
+  const csrf = crypto.randomUUID();
+  setOauthCsrfCookie(res, csrf);
+  res.redirect(getAuthorizeUrl(provider, signOauthState(next, csrf)));
 });
 
 // GET /api/auth/:provider/callback -> Google/Microsoft redirect back here
@@ -179,8 +183,25 @@ authRouter.get("/:provider/callback", async (req, res) => {
     return res.redirect(`${frontendUrl}/?oauthError=1`);
   }
 
+  // The state's signature alone only proves WE issued it, not that this
+  // browser is the one that asked us to — without this, a leaked
+  // authorize/callback URL could log a victim into someone else's account,
+  // or (for calendar-connect) graft a victim's calendar access onto an
+  // attacker's account. The matching half lives in an httpOnly cookie set
+  // when the flow started (api/src/lib/cookies.js).
+  const csrfCookie = readOauthCsrfCookie(req);
+  clearOauthCsrfCookie(res);
+  if (!csrfCookie || csrfCookie !== decodedState.csrf) {
+    console.error(`[oauth] ${provider} callback: csrf cookie mismatch`);
+    const errUrl = decodedState.purpose === "login" ? `${frontendUrl}/?oauthError=1` : `${frontendUrl}/account?calendarError=1`;
+    return res.redirect(errUrl);
+  }
+
   if (decodedState.purpose === "calendar_connect") {
     return handleCalendarConnectCallback(res, provider, code, decodedState, frontendUrl);
+  }
+  if (decodedState.purpose === "link_identity") {
+    return handleLinkIdentityCallback(res, provider, code, decodedState, frontendUrl);
   }
 
   let profile;
@@ -191,10 +212,24 @@ authRouter.get("/:provider/callback", async (req, res) => {
     return res.redirect(`${frontendUrl}/?oauthError=1`);
   }
 
-  const user = await findOrCreateOauthUser(provider, profile);
+  let user;
+  try {
+    user = await findOrCreateOauthUser(provider, profile);
+  } catch (err) {
+    if (err.code === "account_exists") {
+      return res.redirect(`${frontendUrl}/?oauthError=account_exists`);
+    }
+    console.error(`[oauth] ${provider} findOrCreateOauthUser failed:`, err.message);
+    return res.redirect(`${frontendUrl}/?oauthError=1`);
+  }
+
+  // The token is a signed credential good for 24h — kept out of the query
+  // string (and so out of browser history and any server/proxy access
+  // log) by putting it in the URL fragment instead, which browsers never
+  // send to a server. `next` isn't sensitive, so it stays in the query.
   const payload = encodeURIComponent(JSON.stringify({ token: signToken(user), user }));
-  const nextParam = decodedState.next ? `&next=${encodeURIComponent(decodedState.next)}` : "";
-  res.redirect(`${frontendUrl}/?oauth=${payload}${nextParam}`);
+  const nextQuery = decodedState.next ? `?next=${encodeURIComponent(decodedState.next)}` : "";
+  res.redirect(`${frontendUrl}/${nextQuery}#oauth=${payload}`);
 });
 
 // Second half of "Connect Google/Outlook Calendar" on the Account page —
@@ -230,7 +265,7 @@ async function handleCalendarConnectCallback(res, provider, code, decodedState, 
          calendar_access_token = EXCLUDED.calendar_access_token,
          calendar_refresh_token = EXCLUDED.calendar_refresh_token,
          calendar_token_expires_at = EXCLUDED.calendar_token_expires_at`,
-      [provider, profile.providerUserId, decodedState.userId, profile.email, accessToken, refreshToken, expiresAt]
+      [provider, profile.providerUserId, decodedState.userId, profile.email, encryptToken(accessToken), encryptToken(refreshToken), expiresAt]
     );
     res.redirect(`${frontendUrl}/account?calendarConnected=${provider}`);
   } catch (err) {
@@ -239,8 +274,39 @@ async function handleCalendarConnectCallback(res, provider, code, decodedState, 
   }
 }
 
+// Second half of "Link Google/Microsoft" on the Account page — the manual,
+// explicit alternative to findOrCreateOauthUser's automatic link-by-email.
+// Safe regardless of whether the provider's email is verified: the person
+// is already authenticated with their own SpeakSetu session (that's how
+// they got a signed state carrying their own userId at all), so there's no
+// forged-email risk the way there is during a fresh login.
+async function handleLinkIdentityCallback(res, provider, code, decodedState, frontendUrl) {
+  try {
+    const profile = await exchangeCodeForProfile(provider, code);
+
+    const { rows: existing } = await pool.query(
+      "SELECT user_id FROM oauth_identities WHERE provider = $1 AND provider_user_id = $2",
+      [provider, profile.providerUserId]
+    );
+    if (existing.length > 0 && existing[0].user_id !== decodedState.userId) {
+      return res.redirect(`${frontendUrl}/account?linkError=1`);
+    }
+
+    await pool.query(
+      `INSERT INTO oauth_identities (provider, provider_user_id, user_id, email)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (provider, provider_user_id) DO UPDATE SET user_id = EXCLUDED.user_id, email = EXCLUDED.email`,
+      [provider, profile.providerUserId, decodedState.userId, profile.email]
+    );
+    res.redirect(`${frontendUrl}/account?linked=${provider}`);
+  } catch (err) {
+    console.error(`[oauth] ${provider} link identity failed:`, err.message);
+    res.redirect(`${frontendUrl}/account?linkError=1`);
+  }
+}
+
 async function findOrCreateOauthUser(provider, profile) {
-  const { providerUserId, email, displayName } = profile;
+  const { providerUserId, email, displayName, emailVerified } = profile;
 
   const { rows: linked } = await pool.query(
     `SELECT u.id, u.email, u.display_name, u.spoken_language
@@ -250,14 +316,29 @@ async function findOrCreateOauthUser(provider, profile) {
   );
   if (linked.length > 0) return linked[0];
 
-  // Google/Microsoft both guarantee this email belongs to the account that
-  // just authenticated — trusting it for linking is standard practice even
-  // though our own password signup doesn't verify emails.
+  // Only a provider-verified email is trusted to auto-link to an existing
+  // password account. Microsoft's "common" tenant lets anyone stand up
+  // their own tenant and set a user's mail/userPrincipalName to any
+  // address they like — there's no equivalent of Google's email_verified,
+  // so a Microsoft login is never allowed to claim someone else's account
+  // this way (the "nOAuth" account-takeover vector). Refused instead of
+  // silently creating a second account with the same email (which the
+  // users.email UNIQUE constraint wouldn't allow anyway) — the real owner
+  // recovers access the normal way, via "Forgot password" on that email.
+  const canLinkByEmail = emailVerified === true;
+
   const { rows: existing } = await pool.query(
     "SELECT id, email, display_name, spoken_language FROM users WHERE email = $1",
     [email]
   );
   let user = existing[0];
+
+  if (user && !canLinkByEmail) {
+    const err = new Error(`refusing to auto-link ${provider} login to existing account by unverified email`);
+    err.code = "account_exists";
+    throw err;
+  }
+
   if (!user) {
     const passwordHash = await hashPassword(crypto.randomUUID()); // unusable, same trick as guest accounts
     const { rows } = await pool.query(
@@ -267,6 +348,19 @@ async function findOrCreateOauthUser(provider, profile) {
       [email, passwordHash, displayName.slice(0, 80)]
     );
     user = rows[0];
+  } else {
+    // First time linking a verified login to an existing password account.
+    // Our own sign-up never verifies emails, so this same address could
+    // have been pre-registered by someone else with a password they know,
+    // specifically to ride along once the real owner links a verified
+    // login — clearing the password (and bumping password_changed_at,
+    // which invalidates any session it already issued) closes that.
+    const passwordHash = await hashPassword(crypto.randomUUID());
+    await pool.query("UPDATE users SET password_hash = $1, password_changed_at = $2 WHERE id = $3", [
+      passwordHash,
+      new Date(),
+      user.id,
+    ]);
   }
 
   await pool.query(

@@ -126,18 +126,6 @@ async function isInvited(roomId, userId) {
   return rows.length > 0;
 }
 
-// Same as isInvited, but for someone invited by a bare email before they
-// had an account — matched by the email on their own JWT, so this only
-// ever grants the bypass to the account that actually owns that address.
-async function isEmailInvited(roomId, email) {
-  if (!email) return false;
-  const { rows } = await pool.query(
-    "SELECT 1 FROM room_email_invites WHERE room_id = $1 AND email = $2 LIMIT 1",
-    [roomId, email]
-  );
-  return rows.length > 0;
-}
-
 // Co-host status is stored on room_participants.role so it survives a
 // reconnect within the same call (but resets for the next one — a fresh
 // grant each time, same as everything else about who's in charge).
@@ -317,10 +305,13 @@ async function handleJoinRoom(io, socket, payload) {
   }
 
   const alreadyIn = !isHost && (await hasEverParticipated(roomId, socket.data.userId));
-  const invited =
-    !isHost &&
-    !alreadyIn &&
-    ((await isInvited(roomId, socket.data.userId)) || (await isEmailInvited(roomId, socket.data.email)));
+  // A bare-email invite (room_email_invites) is deliberately NOT checked
+  // here — our own sign-up never verifies emails, so anyone could register
+  // with an invited address and skip the lobby for a call they were never
+  // actually sent. An email invite only puts the call on that address's
+  // dashboard once they register (see GET /api/rooms); it never bypasses
+  // admission the way a by-account invite (room_invites) does.
+  const invited = !isHost && !alreadyIn && (await isInvited(roomId, socket.data.userId));
   const bypassLobby = isHost || alreadyIn || invited || !room.require_admission;
 
   if (bypassLobby) {
@@ -660,7 +651,6 @@ export function registerSockets(io) {
     try {
       const decoded = await verifyJwt(token);
       socket.data.userId = decoded.sub;
-      socket.data.email = decoded.email;
       // decoded.displayName comes from the login token, which goes stale
       // the moment someone renames themselves in Account — the current
       // name is what chat, raised hands, lobby requests, etc. should show.

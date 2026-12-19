@@ -37,10 +37,19 @@ export function signToken(user) {
 // storage needed, just a short-lived signed token round-tripped through
 // the provider. Carries `next` (the deep-link target, if any) through the
 // whole OAuth detour so "log in to join this call" survives it.
+//
+// Being signed stops the state from being *forged*, but not from being
+// *replayed in someone else's browser* — a leaked authorize/callback URL
+// would otherwise let an attacker log a victim into the attacker's account,
+// or (worse, for calendar-connect) graft the victim's calendar access onto
+// the attacker's own account. Every state here also carries a `csrf` value
+// that the caller must also have stashed in an httpOnly cookie
+// (api/src/lib/cookies.js) on the same browser — the callback checks both
+// match before doing anything.
 const OAUTH_STATE_TTL = "10m";
 
-export function signOauthState(next) {
-  return jwt.sign({ purpose: "login", next: next ?? null, nonce: crypto.randomUUID() }, JWT_SECRET, {
+export function signOauthState(next, csrf) {
+  return jwt.sign({ purpose: "login", next: next ?? null, csrf, nonce: crypto.randomUUID() }, JWT_SECRET, {
     expiresIn: OAUTH_STATE_TTL,
   });
 }
@@ -49,15 +58,25 @@ export function signOauthState(next) {
 // access on top of login — the callback can't read an Authorization header
 // (it's a provider-initiated redirect, not a fetch from our own frontend),
 // so the user id rides inside this signed state instead.
-export function signCalendarConnectState(userId) {
-  return jwt.sign({ purpose: "calendar_connect", userId, nonce: crypto.randomUUID() }, JWT_SECRET, {
+export function signCalendarConnectState(userId, csrf) {
+  return jwt.sign({ purpose: "calendar_connect", userId, csrf, nonce: crypto.randomUUID() }, JWT_SECRET, {
+    expiresIn: OAUTH_STATE_TTL,
+  });
+}
+
+// Same shape again, but for explicitly linking a Google/Microsoft identity
+// to the current account from the Account page — the deliberate, manual
+// alternative to findOrCreateOauthUser's automatic link-by-email (which
+// only ever trusts a provider-verified email; see routes/auth.js).
+export function signLinkIdentityState(userId, csrf) {
+  return jwt.sign({ purpose: "link_identity", userId, csrf, nonce: crypto.randomUUID() }, JWT_SECRET, {
     expiresIn: OAUTH_STATE_TTL,
   });
 }
 
 export function verifyOauthState(state) {
   const decoded = jwt.verify(state, JWT_SECRET);
-  if (decoded.purpose !== "login" && decoded.purpose !== "calendar_connect") {
+  if (!["login", "calendar_connect", "link_identity"].includes(decoded.purpose)) {
     throw new Error("not an oauth state token");
   }
   return decoded;

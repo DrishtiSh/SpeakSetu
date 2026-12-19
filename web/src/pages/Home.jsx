@@ -65,10 +65,16 @@ export default function Home() {
   const [params] = useSearchParams();
   const next = params.get("next");
   const resetToken = params.get("reset");
-  const oauthPayload = params.get("oauth");
+  // The backend puts this in the URL *fragment*, not the query string — a
+  // signed login token is sensitive enough that it shouldn't end up in
+  // browser history or a server/proxy access log, and fragments are never
+  // sent to a server at all. useSearchParams only sees the query string, so
+  // this is read directly off location.hash, once, on mount.
+  const [oauthPayload] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("oauth"));
   const [callEndedBanner, setCallEndedBanner] = useState(Boolean(params.get("callEnded")));
   const [sessionExpiredBanner, setSessionExpiredBanner] = useState(Boolean(params.get("sessionExpired")));
-  const [oauthErrorBanner, setOauthErrorBanner] = useState(Boolean(params.get("oauthError")));
+  const oauthError = params.get("oauthError");
+  const [oauthErrorBanner, setOauthErrorBanner] = useState(Boolean(oauthError));
 
   // A deep link into a specific call, an expired session, or a failed
   // OAuth attempt skips the marketing page entirely and goes straight to
@@ -110,7 +116,9 @@ export default function Home() {
     <div className="flex items-center justify-between gap-3 bg-ink-900 px-6 py-2.5 text-sm text-white">
       <span>
         {oauthErrorBanner
-          ? "That sign-in didn't go through. Try again, or use your email and password."
+          ? oauthError === "account_exists"
+            ? "An account already exists for that email. Log in with your password, then link Google/Microsoft from Account settings."
+            : "That sign-in didn't go through. Try again, or use your email and password."
           : sessionExpiredBanner
             ? "Your session expired — log in again to continue."
             : "The host ended the call."}
