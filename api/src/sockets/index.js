@@ -1,6 +1,7 @@
 // Socket.IO event registration — join/lobby/admit/deny, presence, chat,
-// typed speech, raise hand, host controls. Captions (`set_language`,
-// subscribeToCaptions) stay stubs; that's Week 4-5's Redis -> Socket.IO relay.
+// typed speech, raise hand, host controls, and the Redis -> Socket.IO
+// caption relay (subscribeToCaptions, below). `set_language` is still a
+// stub — captions/agent.py doesn't yet pick a language per speaker.
 //
 // Room layout per call, all keyed by the DB room id (not the LiveKit room name):
 //   room:<roomId>   admitted participants — presence/chat/raise-hand land here
@@ -41,6 +42,16 @@ const raisedHandsByRoom = new Map();
 // "roomId:userId" -> number of connected tabs/sockets, so closing one tab
 // doesn't mark someone as having left while another tab is still connected.
 const activeConnections = new Map();
+// "roomId:userId" -> setTimeout handle for a disconnect's DB close. The
+// lobby page handing off to the call page looks like a disconnect
+// immediately followed by a new connection for the same person: closing
+// the participant row right away races the new connection's own check for
+// an already-open row, and can leave them permanently marked as having
+// left even though they're still in the call. Delaying the close briefly
+// and cancelling it if admitToRoom sees the same key reconnect first
+// avoids that race.
+const pendingCloses = new Map();
+const CLOSE_GRACE_MS = 3000;
 // roomId -> Set<userId> — who has actually connected media (LiveKit reported
 // Connected), as opposed to merely being admitted past the lobby. Presence
 // shows anyone admitted-but-not-in-this-set as still "Joining…".
@@ -241,10 +252,20 @@ async function admitToRoom(io, socket, room, isHost) {
 
   if (!alreadyAdmitted) {
     const key = connectionKey(room.id, socket.data.userId);
+
+    // A pending close from a just-disconnected tab (e.g. the lobby socket,
+    // handing off to this fresh call-page socket) is now moot — this
+    // connection is taking over the same open participant row.
+    const pending = pendingCloses.get(key);
+    if (pending) {
+      clearTimeout(pending);
+      pendingCloses.delete(key);
+    }
+
     const count = activeConnections.get(key) ?? 0;
     activeConnections.set(key, count + 1);
 
-    if (count === 0 && !(await hasOpenParticipant(room.id, socket.data.userId))) {
+    if (count === 0 && !pending && !(await hasOpenParticipant(room.id, socket.data.userId))) {
       await openParticipant(room.id, socket.data.userId, isHost ? "host" : socket.data.isCohost ? "cohost" : "guest");
     }
     await markRoomLive(room);
@@ -416,14 +437,23 @@ async function handleDisconnect(io, socket) {
   activeConnections.delete(key);
   mediaJoinedByRoom.get(roomId)?.delete(socket.data.userId);
 
-  await closeParticipant(roomId, socket.data.userId);
+  const userId = socket.data.userId;
+  const displayName = socket.data.displayName;
+  const timeout = setTimeout(() => {
+    pendingCloses.delete(key);
+    finishDisconnect(io, roomId, userId, displayName).catch((err) =>
+      console.error("[handleDisconnect] failed to finish disconnect:", err)
+    );
+  }, CLOSE_GRACE_MS);
+  pendingCloses.set(key, timeout);
+}
+
+async function finishDisconnect(io, roomId, userId, displayName) {
+  await closeParticipant(roomId, userId);
 
   const hands = raisedHandsByRoom.get(roomId);
-  if (hands?.delete(socket.data.userId)) {
-    io.to(`room:${roomId}`).emit("lower_hand", {
-      userId: socket.data.userId,
-      displayName: socket.data.displayName,
-    });
+  if (hands?.delete(userId)) {
+    io.to(`room:${roomId}`).emit("lower_hand", { userId, displayName });
   }
 
   io.to(`room:${roomId}`).emit("presence", await getPresence(roomId));
@@ -656,6 +686,51 @@ export function registerSockets(io) {
   });
 }
 
-// TODO (Week 4+): subscribe to Redis channel `captions:<roomId>` per active room and
-// re-emit as a `caption` event to that room's Socket.IO clients.
-export function subscribeToCaptions(_io, _subClient) {}
+// livekit_room -> app room id. A room's livekit_room is set once at
+// creation and never changes, so this is safe to cache for the process'
+// lifetime — it just saves a query on every caption event.
+const livekitRoomIdCache = new Map();
+
+async function appRoomIdFor(livekitRoom) {
+  if (livekitRoomIdCache.has(livekitRoom)) return livekitRoomIdCache.get(livekitRoom);
+  const { rows } = await pool.query("SELECT id FROM rooms WHERE livekit_room = $1", [livekitRoom]);
+  const roomId = rows[0]?.id ?? null;
+  if (roomId) livekitRoomIdCache.set(livekitRoom, roomId);
+  return roomId;
+}
+
+// One Redis channel for every room, not "captions:<roomId>" — the captions
+// service (captions/agent.py) only knows the LiveKit room name, not this
+// app's own room id, so each message carries its own livekitRoom and this
+// looks the app room id up itself.
+export function subscribeToCaptions(io, subClient) {
+  subClient.subscribe("captions", (err) => {
+    if (err) console.error("[captions] failed to subscribe to Redis channel:", err.message);
+  });
+
+  subClient.on("message", (channel, raw) => {
+    if (channel !== "captions") return;
+    handleCaptionMessage(io, raw).catch((err) => console.error("[captions] failed to handle message:", err));
+  });
+}
+
+async function handleCaptionMessage(io, raw) {
+  const payload = JSON.parse(raw);
+  const { livekitRoom, speakerId, segmentId, text, isFinal, lang, startMs, endMs, engine } = payload;
+  if (!livekitRoom || !speakerId || !segmentId || typeof text !== "string") return;
+
+  const roomId = await appRoomIdFor(livekitRoom);
+  if (!roomId) return; // unknown room — e.g. a stale agent process for a room that's since been deleted
+
+  io.to(`room:${roomId}`).emit("caption", { speakerId, segmentId, text, isFinal: !!isFinal, lang: lang ?? "en" });
+
+  // Only final text is kept — drafts are purely a live-UI thing, replaced in
+  // place client-side by the final text under the same segmentId.
+  if (isFinal) {
+    await pool.query(
+      `INSERT INTO caption_segments (room_id, speaker_id, segment_id, text, lang, start_ms, end_ms, engine)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [roomId, speakerId, segmentId, text, lang ?? "en", startMs ?? 0, endMs ?? 0, engine ?? "unknown"]
+    );
+  }
+}

@@ -38,17 +38,21 @@ Calls, accounts and scheduling work end to end:
   edit or cancel a scheduled call, add it to a calendar.
 - **Dashboard**: your calls (upcoming/live first, past calls collapsed) and
   an upcoming-calls sidebar.
-- **After the call**: a searchable transcript of chat and typed-speech
-  messages, downloadable as text, plus an AI summary with action items
-  (Gemini) — optional, generated automatically once a call ends if
-  `GEMINI_API_KEY` is set, skipped gracefully if it isn't.
+- **Live captions (English)**: the `captions/` Python service joins each
+  call as a hidden LiveKit participant, runs Silero VAD per speaker to
+  segment speech on pauses, and transcribes with a self-hosted
+  faster-whisper model — a draft caption every couple of seconds while
+  someone's still talking, replaced by the final text once they pause.
+  Final captions are saved and show up in the transcript. Hindi/Hinglish
+  and the hosted Sarvam engine are still to come.
+- **After the call**: a searchable transcript of chat, typed-speech, and
+  captioned speech, downloadable as text, plus an AI summary with action
+  items (Gemini) — optional, generated automatically once a call ends if
+  `GEMINI_API_KEY` is set, skipped gracefully if it isn't. The summary
+  itself is still built from chat/typed-speech only, not yet from captions.
 
 Postgres migrations (`api/src/db/migrations/`) run automatically on API
 startup — no separate migration step needed.
-
-Not yet built, per `docs/architecture.md`'s build plan: live captions (the
-`captions/` Python service) — so the transcript today only has typed text,
-not spoken audio that was never typed.
 
 ## Running it locally
 
@@ -57,7 +61,11 @@ not spoken audio that was never typed.
 3. `cd api && npm install && npm run dev` — API on :4000.
 4. `cd web && npm install && npm run dev` — web app on :5173.
 5. `cd captions && pip install -r requirements.txt && python agent.py dev` —
-   captions worker.
+   captions worker. First run downloads the faster-whisper model
+   (`WHISPER_MODEL_SIZE`, default `base.en`) from Hugging Face, which can
+   take longer than the agent's job-startup timeout — run `python -c
+   "from faster_whisper import WhisperModel; WhisperModel('base.en')"` once
+   beforehand so it's cached.
 
 **On Linux:** `infra/livekit.yaml` points its webhook at
 `host.docker.internal`, which Docker resolves for you on Mac and Windows

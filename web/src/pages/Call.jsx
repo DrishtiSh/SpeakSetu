@@ -16,7 +16,7 @@ import {
   useLocalParticipant,
   useTracks,
 } from "@livekit/components-react";
-import { ConnectionState, Track } from "livekit-client";
+import { ConnectionState, ParticipantKind, Track } from "livekit-client";
 import { BackgroundBlur, supportsBackgroundProcessors } from "@livekit/track-processors";
 import {
   AlertTriangle,
@@ -112,6 +112,8 @@ export default function Call() {
   const [viewMode, setViewMode] = useState("grid"); // "grid" | "speaker"
   const [pinnedIdentity, setPinnedIdentity] = useState(null);
   const [floatingReactions, setFloatingReactions] = useState([]);
+  const [captions, setCaptions] = useState({}); // speakerId -> { text, isFinal }
+  const captionTimersRef = useRef({}); // speakerId -> timeout id, clears a stale caption
 
   const isHost = room && user && room.host_id === user.id;
   const me = participants.find((p) => p.userId === user?.id);
@@ -241,6 +243,22 @@ export default function Call() {
       setTimeout(() => setFloatingReactions((prev) => prev.filter((x) => x.id !== id)), 1800);
     });
 
+    socket.on("caption", (c) => {
+      setCaptions((prev) => ({ ...prev, [c.speakerId]: { text: c.text, isFinal: c.isFinal } }));
+
+      // Clears this speaker's line a few seconds after their last update —
+      // a draft that's superseded by a newer one just has its timer reset,
+      // so the bar only empties once someone's actually stopped "talking."
+      clearTimeout(captionTimersRef.current[c.speakerId]);
+      captionTimersRef.current[c.speakerId] = setTimeout(() => {
+        setCaptions((prev) => {
+          const next = { ...prev };
+          delete next[c.speakerId];
+          return next;
+        });
+      }, 5000);
+    });
+
     socket.on("lobby_request", (req) => {
       setPendingRequests((prev) => (prev.some((p) => p.userId === req.userId) ? prev : [...prev, req]));
       playChime();
@@ -270,6 +288,7 @@ export default function Call() {
     return () => {
       clearTimeout(connectTimeout);
       socket.disconnect();
+      Object.values(captionTimersRef.current).forEach(clearTimeout);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomId, navigate]);
@@ -643,6 +662,27 @@ export default function Call() {
           </span>
         ))}
       </div>
+
+      {Object.keys(captions).length > 0 && (
+        <div
+          aria-live="polite"
+          className="pointer-events-none absolute inset-x-0 bottom-24 z-20 flex flex-col items-center gap-1 px-4"
+        >
+          {Object.entries(captions).map(([speakerId, c]) => {
+            const name = participants.find((p) => p.userId === speakerId)?.displayName ?? "Someone";
+            return (
+              <p
+                key={speakerId}
+                className={`max-w-xl truncate rounded-lg bg-ink-950/80 px-3 py-1.5 text-sm text-white shadow-soft ${
+                  c.isFinal ? "" : "italic opacity-80"
+                }`}
+              >
+                <span className="font-medium">{name}:</span> {c.text}
+              </p>
+            );
+          })}
+        </div>
+      )}
 
       {activePanel === "details" && (
         <FloatingPanel title="Call details" onClose={() => setActivePanel(null)} labelledBy="call-details-title">
@@ -1224,8 +1264,11 @@ function FloatingPanel({ title, onClose, labelledBy, children }) {
 function CallLayout({ viewMode, pinnedIdentity, onTileClick }) {
   // One tile per participant's camera, with a placeholder tile for anyone
   // whose camera is off — not one tile per track (which would also add a
-  // tile for each audio-only microphone track).
-  const tracks = useTracks([{ source: Track.Source.Camera, withPlaceholder: true }]);
+  // tile for each audio-only microphone track). The captions service joins
+  // as a hidden participant (kind AGENT), so it never gets a tile either.
+  const tracks = useTracks([{ source: Track.Source.Camera, withPlaceholder: true }]).filter(
+    (t) => t.participant.kind !== ParticipantKind.AGENT
+  );
   // Fills its flex parent (a flex-1 wrapper between the header and control
   // bar) instead of subtracting their heights by hand — stays correct however
   // tall those get, including when the control bar wraps on a narrow screen.

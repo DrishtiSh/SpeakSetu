@@ -114,8 +114,10 @@ Four flows make up the app. Captions are the hard one: final text within
 3. The STT engine sends draft text while they speak, final text when the
    phrase ends.
 4. Captions service publishes
-   `{ roomId, speakerId, segmentId, text, isFinal, lang, startMs, endMs }`
-   to Redis channel `captions:<roomId>`.
+   `{ livekitRoom, speakerId, segmentId, text, isFinal, lang, startMs, endMs, engine }`
+   to one fixed Redis channel, `captions` — the agent only knows the LiveKit
+   room name, not the app's own room id, so the Node service looks that up
+   itself from `livekitRoom`.
 5. Node service sends it to everyone in the room as a `caption` event and
    saves final text to Postgres.
 6. Each browser updates the caption under that speaker's video. Text with
@@ -133,10 +135,11 @@ Four flows make up the app. Captions are the hard one: final text within
    everyone leaves without that — because LiveKit calls the Node service's
    webhook with `room_finished`. Either path marks the room `ended`.
 2. Either path also asks Gemini for a summary with action items, built from
-   the call's saved chat + typed-speech messages (captions aren't built
-   yet, so spoken audio that was never typed isn't in it). Skipped if
-   `GEMINI_API_KEY` isn't set, or if nothing was said — a call still has a
-   transcript either way, just no summary.
+   the call's saved chat + typed-speech messages — not yet from captioned
+   speech, so spoken audio that was never typed isn't in the summary (it is
+   in the transcript itself, which also pulls in `caption_segments`).
+   Skipped if `GEMINI_API_KEY` isn't set, or if nothing was said — a call
+   still has a transcript either way, just no summary.
 3. The host, or anyone who was ever admitted into the call, can open the
    transcript + summary, search them, download the transcript as text.
 
@@ -189,7 +192,7 @@ accepted.
 | `mute_participant` / `participant_muted` | host/cohost → server / server → browsers | `{ userId }` out; `{ userId, actorName }` back |
 | `remove_participant` / `removed_from_call` | host/cohost → server / server → target | `{ userId }` — closes every tab that person has open in the call |
 | `reaction` | both | `{ emoji }`, one of 👍 ❤️ 😂 😮 👏 🎉 — anything else is dropped |
-| `caption` | server → browsers | `{ speakerId, segmentId, text, isFinal, lang }` (planned — captions pipeline not built yet) |
+| `caption` | server → browsers | `{ speakerId, segmentId, text, isFinal, lang }` — English only for now; `lang` is always `en` until Hindi/Hinglish lands |
 | `chat_message` | both | `{ text, lang }` out; `{ id, userId, displayName, text, lang, at }` back — `lang` is `en` or `hi`, anything else defaults to `en` |
 | `typed_speech` | both | Same shape as `chat_message` |
 | `raise_hand`, `lower_hand`, `lower_all_hands` | both | `lower_all_hands` is host/cohost only, clears every hand at once |
