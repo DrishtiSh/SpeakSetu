@@ -140,6 +140,10 @@ async def entrypoint(ctx: JobContext):
     def schedule_shutdown_if_empty():
         nonlocal shutdown_task
         if not ctx.room.remote_participants:
+            # Without this, two participants disconnecting close together
+            # would each start their own grace-period timer, and only the
+            # second's cancellation (on a reconnect) would actually matter.
+            cancel_pending_shutdown()
             shutdown_task = asyncio.create_task(shutdown_after_grace())
 
     def start_for(participant: rtc.RemoteParticipant, track: rtc.Track):

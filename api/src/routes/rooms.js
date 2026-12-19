@@ -253,8 +253,17 @@ roomsRouter.post("/", createRoomLimiter, async (req, res) => {
 });
 
 // GET /api/rooms -> rooms I host, am invited to (by id or, having since
-// registered, by a bare email invite), or have joined before
+// registered with a *verified* matching email, by a bare email invite), or
+// have joined before
 roomsRouter.get("/", async (req, res) => {
+  // Our own sign-up never verifies emails, so anyone could otherwise
+  // register with an address that isn't theirs and see every call invited
+  // to it. Passing NULL in place of the email when it isn't verified makes
+  // `rei.email = $2` never match (NULL is never equal to anything in SQL)
+  // without having to branch the query itself.
+  const { rows: meRows } = await pool.query("SELECT email_verified FROM users WHERE id = $1", [req.user.id]);
+  const verifiedEmail = meRows[0]?.email_verified ? req.user.email : null;
+
   const { rows } = await pool.query(
     `SELECT r.id, r.title, r.status, r.scheduled_for, r.require_admission, r.created_at, r.ended_at,
             (r.host_id = $1) AS is_host, h.display_name AS host_display_name,
@@ -270,7 +279,7 @@ roomsRouter.get("/", async (req, res) => {
         OR EXISTS (SELECT 1 FROM room_email_invites rei WHERE rei.room_id = r.id AND rei.email = $2)
         OR EXISTS (SELECT 1 FROM room_participants rp WHERE rp.room_id = r.id AND rp.user_id = $1)
      ORDER BY r.created_at DESC`,
-    [req.user.id, req.user.email]
+    [req.user.id, verifiedEmail]
   );
   res.json(rows);
 });

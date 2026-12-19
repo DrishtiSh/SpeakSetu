@@ -55,10 +55,15 @@ export function signOauthState(next, csrf) {
 }
 
 // Same round trip, but for an already-logged-in user granting calendar
-// access on top of login — the callback can't read an Authorization header
-// (it's a provider-initiated redirect, not a fetch from our own frontend),
-// so the user id rides inside this signed state instead.
-export function signCalendarConnectState(userId, csrf) {
+// access on top of login — the eventual provider callback can't read an
+// Authorization header (it's a provider-initiated redirect, not a fetch
+// from our own frontend), so the user id rides inside this signed state
+// instead. `csrf` is optional here and filled in one hop later, by
+// GET /api/auth/:provider/begin — see that route for why: the first call
+// (account.js, an authenticated fetch) can't safely set the matching
+// cookie itself once the API and frontend are ever deployed on different
+// sites, where that fetch would be cross-site and the cookie third-party.
+export function signCalendarConnectState(userId, csrf = null) {
   return jwt.sign({ purpose: "calendar_connect", userId, csrf, nonce: crypto.randomUUID() }, JWT_SECRET, {
     expiresIn: OAUTH_STATE_TTL,
   });
@@ -68,7 +73,7 @@ export function signCalendarConnectState(userId, csrf) {
 // to the current account from the Account page — the deliberate, manual
 // alternative to findOrCreateOauthUser's automatic link-by-email (which
 // only ever trusts a provider-verified email; see routes/auth.js).
-export function signLinkIdentityState(userId, csrf) {
+export function signLinkIdentityState(userId, csrf = null) {
   return jwt.sign({ purpose: "link_identity", userId, csrf, nonce: crypto.randomUUID() }, JWT_SECRET, {
     expiresIn: OAUTH_STATE_TTL,
   });

@@ -65,10 +65,6 @@ export async function apiFetch(path, options = {}) {
   let res;
   try {
     res = await fetch(`${API_BASE}${path}`, {
-      // Needed for the OAuth CSRF cookie (api/src/lib/cookies.js) to
-      // round-trip on the calendar-connect/identity-link "start" calls,
-      // which return JSON rather than redirecting directly.
-      credentials: "include",
       headers: {
         "Content-Type": "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),

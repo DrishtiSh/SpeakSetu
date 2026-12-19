@@ -9,6 +9,8 @@ import {
   signResetToken,
   verifyResetToken,
   signOauthState,
+  signCalendarConnectState,
+  signLinkIdentityState,
   verifyOauthState,
   blacklistToken,
   requireAuth,
@@ -162,6 +164,46 @@ authRouter.get("/:provider/start", (req, res) => {
   res.redirect(getAuthorizeUrl(provider, signOauthState(next, csrf)));
 });
 
+// GET /api/auth/:provider/begin?token=... -> the second half of
+// calendar-connect/link-identity's two-step start (api/src/routes/account.js
+// mints `token`, a signed state with no csrf yet, from an *authenticated
+// fetch* — the only way to prove who's asking, since a plain navigation
+// can't carry an Authorization header). That fetch is cross-site once the
+// API and frontend end up on different sites, and a cookie set on a
+// cross-site fetch response is third-party — many browsers block it
+// outright regardless of SameSite. So that first step hands back a link to
+// here instead of setting the cookie itself: this route is reached by a
+// plain top-level navigation to the API's own domain (same as login's own
+// /:provider/start above), which is exactly where a cookie this API
+// issues is safely first-party. This is where the csrf value actually
+// gets minted, cookied, and folded into a fresh, now-complete state before
+// finally redirecting to the provider.
+authRouter.get("/:provider/begin", (req, res) => {
+  const { provider } = req.params;
+  const { token } = req.query;
+  const frontendUrl = process.env.CORS_ORIGIN ?? "http://localhost:5173";
+
+  if (!PROVIDERS[provider] || typeof token !== "string") {
+    return res.redirect(`${frontendUrl}/?oauthError=1`);
+  }
+
+  let decoded;
+  try {
+    decoded = verifyOauthState(token);
+  } catch {
+    return res.redirect(`${frontendUrl}/?oauthError=1`);
+  }
+  if (decoded.purpose !== "calendar_connect" && decoded.purpose !== "link_identity") {
+    return res.redirect(`${frontendUrl}/?oauthError=1`);
+  }
+
+  const csrf = crypto.randomUUID();
+  setOauthCsrfCookie(res, csrf);
+  const calendar = decoded.purpose === "calendar_connect";
+  const state = calendar ? signCalendarConnectState(decoded.userId, csrf) : signLinkIdentityState(decoded.userId, csrf);
+  res.redirect(getAuthorizeUrl(provider, state, { calendar }));
+});
+
 // GET /api/auth/:provider/callback -> Google/Microsoft redirect back here
 // with a code. Finds or creates the local account, then redirects to the
 // frontend with our own {token, user} in the query — same shape
@@ -193,7 +235,12 @@ authRouter.get("/:provider/callback", async (req, res) => {
   clearOauthCsrfCookie(res);
   if (!csrfCookie || csrfCookie !== decodedState.csrf) {
     console.error(`[oauth] ${provider} callback: csrf cookie mismatch`);
-    const errUrl = decodedState.purpose === "login" ? `${frontendUrl}/?oauthError=1` : `${frontendUrl}/account?calendarError=1`;
+    const errUrl =
+      decodedState.purpose === "calendar_connect"
+        ? `${frontendUrl}/account?calendarError=1`
+        : decodedState.purpose === "link_identity"
+          ? `${frontendUrl}/account?linkError=1`
+          : `${frontendUrl}/?oauthError=1`;
     return res.redirect(errUrl);
   }
 
@@ -340,27 +387,42 @@ async function findOrCreateOauthUser(provider, profile) {
   }
 
   if (!user) {
+    // email_verified matches canLinkByEmail exactly: true only for a
+    // verified Google login. A Microsoft (or unverified) login can still
+    // create a fresh account here — refusing to create one outright would
+    // leave an attacker simply retrying until they hit an email no one's
+    // registered — but it's stamped unverified, which keeps it out of the
+    // room_email_invites-driven dashboard join below (rooms.js's GET /) so
+    // whoever actually owns that address doesn't have their invites
+    // visible to whoever happened to log in with it first. The real owner
+    // can still recover the address itself via "Forgot password".
     const passwordHash = await hashPassword(crypto.randomUUID()); // unusable, same trick as guest accounts
     const { rows } = await pool.query(
-      `INSERT INTO users (email, password_hash, display_name)
-       VALUES ($1, $2, $3)
+      `INSERT INTO users (email, password_hash, display_name, email_verified)
+       VALUES ($1, $2, $3, $4)
        RETURNING id, email, display_name, spoken_language`,
-      [email, passwordHash, displayName.slice(0, 80)]
+      [email, passwordHash, displayName.slice(0, 80), canLinkByEmail]
     );
     user = rows[0];
   } else {
-    // First time linking a verified login to an existing password account.
-    // Our own sign-up never verifies emails, so this same address could
-    // have been pre-registered by someone else with a password they know,
-    // specifically to ride along once the real owner links a verified
-    // login — clearing the password (and bumping password_changed_at,
-    // which invalidates any session it already issued) closes that.
+    // First time linking a verified login to an existing account. Our own
+    // sign-up never verifies emails, so this same address could have been
+    // pre-registered by someone else — with a password they know, or with
+    // an earlier Microsoft/unverified OAuth login — specifically to ride
+    // along once the real owner links a verified login. Clearing the
+    // password (bumping password_changed_at, which invalidates any session
+    // it already issued) only closes the password half of that; every
+    // other oauth_identities row on this account (another provider's
+    // login, or a connected calendar with its tokens) is a second way in
+    // that would otherwise survive this takeover untouched, so it's wiped
+    // too — the real owner re-links/re-connects whatever they actually
+    // want from here.
     const passwordHash = await hashPassword(crypto.randomUUID());
-    await pool.query("UPDATE users SET password_hash = $1, password_changed_at = $2 WHERE id = $3", [
-      passwordHash,
-      new Date(),
-      user.id,
-    ]);
+    await pool.query(
+      "UPDATE users SET password_hash = $1, password_changed_at = $2, email_verified = true WHERE id = $3",
+      [passwordHash, new Date(), user.id]
+    );
+    await pool.query("DELETE FROM oauth_identities WHERE user_id = $1", [user.id]);
   }
 
   await pool.query(

@@ -91,14 +91,19 @@ export default function Home() {
   // backend's callback put {token, user} straight in the URL (see
   // web/src/lib/auth.js's oauthStartUrl/completeOAuth). Consume it once and
   // scrub it from the address bar; it's a signed token, not something that
-  // should linger in browser history.
+  // should linger in browser history. Always `replace`, even when moving on
+  // to `next` — a plain `navigate(next)` (push) would leave the current
+  // entry, URL fragment and all, one Back press away. This intentionally
+  // doesn't go through handleAuthed (which pushes for its other caller, the
+  // plain email/password form, where there's no token in the URL to worry
+  // about either way).
   useEffect(() => {
     if (!oauthPayload) return;
     try {
       const { user: authedUser } = completeOAuth(oauthPayload);
-      handleAuthed(authedUser);
+      setUser(authedUser);
     } finally {
-      if (!next) navigate("/", { replace: true });
+      navigate(next ?? "/", { replace: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [oauthPayload]);
