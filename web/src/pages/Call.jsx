@@ -6,6 +6,7 @@ import {
   FocusLayout,
   FocusLayoutContainer,
   CarouselLayout,
+  LayoutContextProvider,
   LiveKitRoom,
   ParticipantTile,
   RoomAudioRenderer,
@@ -361,6 +362,7 @@ export default function Call() {
       onDisconnected={() => navigate("/")}
       onError={(err) => setError(err.message || "Couldn't connect to the call.")}
     >
+      <LayoutContextProvider>
       <div aria-live="polite" className="sr-only">
         {liveMessage}
       </div>
@@ -381,7 +383,7 @@ export default function Call() {
             <Clock className="h-3 w-3" aria-hidden="true" />
             <CallTimer />
           </span>
-          <ConnectionQualityIndicator className="text-white" />
+          <MyConnectionQuality />
           {viewMode === "speaker" && pinnedIdentity && (
             <button
               type="button"
@@ -719,6 +721,7 @@ export default function Call() {
           </div>
         </Modal>
       )}
+      </LayoutContextProvider>
     </LiveKitRoom>
   );
 }
@@ -774,6 +777,14 @@ function ReconnectingBanner() {
       Reconnecting…
     </div>
   );
+}
+
+// ConnectionQualityIndicator needs a participant context, which doesn't
+// exist for a plain header icon (only inside a ParticipantTile) — so it's
+// passed explicitly here instead of relying on the component's default.
+function MyConnectionQuality() {
+  const { localParticipant } = useLocalParticipant();
+  return <ConnectionQualityIndicator participant={localParticipant} className="text-white" />;
 }
 
 function CallTimer() {
