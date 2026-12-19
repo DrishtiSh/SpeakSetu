@@ -21,7 +21,7 @@ export default function Transcript() {
         </span>
         <p className="font-medium text-ink-800 dark:text-white">Transcript coming soon</p>
         <p className="text-sm text-ink-600 dark:text-ink-400">
-          Searchable transcripts and AI call summaries land in a future milestone.
+          Searchable transcripts and AI summaries are coming soon.
         </p>
         <Link
           to="/"

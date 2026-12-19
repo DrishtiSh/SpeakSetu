@@ -24,11 +24,26 @@ docs/       architecture.md (full spec)
 
 ## Status
 
-Milestone 1 ("calls work") is done: sign-in/register (JWT, with
-Redis-backed logout blacklisting), create/join a room, a LiveKit
-token endpoint, and a real call page with video tiles, mute and
-camera. Next up per `docs/architecture.md`'s build plan: Socket.IO
-(chat, presence, lobby, raise hand).
+Calls, accounts and scheduling work end to end:
+
+- **Accounts**: sign-in/register (JWT, Redis-backed logout blacklisting),
+  guest join with no account needed, rename, change/forgot/reset password
+  (changing or resetting a password logs out every other session).
+- **Calls**: LiveKit video/audio with mute and camera controls, a lobby with
+  a live camera/mic preview before joining, host admission (admit/deny),
+  co-hosts, mute/remove participants, reactions, raised hands, chat and
+  typed speech over Socket.IO. A LiveKit webhook marks a call ended if
+  everyone leaves without the host pressing "End call."
+- **Scheduling**: create a call now or for later, invite people by name,
+  edit or cancel a scheduled call, add it to a calendar.
+- **Dashboard**: your calls (upcoming/live first, past calls collapsed) and
+  an upcoming-calls sidebar.
+
+Postgres migrations (`api/src/db/migrations/`) run automatically on API
+startup — no separate migration step needed.
+
+Not yet built, per `docs/architecture.md`'s build plan: live captions
+(the `captions/` Python service), the post-call transcript and AI summary.
 
 ## Running it locally
 

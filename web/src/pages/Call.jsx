@@ -45,6 +45,8 @@ import {
   UserMinus,
   UserCog,
   Clock,
+  Keyboard,
+  MoreHorizontal,
 } from "lucide-react";
 import "@livekit/components-styles";
 
@@ -53,10 +55,12 @@ import { getToken as getAuthToken, getUser } from "../lib/auth.js";
 import { connectSocket } from "../lib/socket.js";
 import { playChime } from "../lib/chime.js";
 import { usePageTitle } from "../lib/usePageTitle.js";
+import { loadPreflight, savePreflight } from "../lib/preflight.js";
 import Logo from "../components/Logo.jsx";
 import Button from "../components/ui/Button.jsx";
 import Badge from "../components/ui/Badge.jsx";
 import CopyLinkButton from "../components/ui/CopyLinkButton.jsx";
+import Modal from "../components/ui/Modal.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
 
 const REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "👏", "🎉"];
@@ -80,11 +84,19 @@ export default function Call() {
 
   const [room, setRoom] = useState(null);
   const [connection, setConnection] = useState(null); // { token, url }
-  const [preflight, setPreflight] = useState(null); // { videoEnabled, audioEnabled, videoDeviceId, audioDeviceId }
+  // The lobby's live camera/mic preview already saved these choices — read
+  // them back so the call connects straight in with no second preview screen.
+  // Falls back to null (and PreJoinScreen below) if someone lands here
+  // without going through the lobby first.
+  const [preflight, setPreflight] = useState(() => loadPreflight()); // { videoEnabled, audioEnabled, videoDeviceId, audioDeviceId }
   const [error, setError] = useState(null);
   const [connectRetryKey, setConnectRetryKey] = useState(0);
 
-  const [panelOpen, setPanelOpen] = useState(false);
+  // One slot for every popover that shares the bottom-center spot (or, for
+  // chat, the side drawer) — opening any of them closes whichever else was
+  // open, so they can never stack and a single Escape only ever closes one.
+  // null | "chat" | "details" | "participants" | "requests" | "reactions" | "shortcuts"
+  const [activePanel, setActivePanel] = useState(null);
   const [unread, setUnread] = useState(0);
   const [messages, setMessages] = useState([]);
   const [chatInput, setChatInput] = useState("");
@@ -94,16 +106,11 @@ export default function Call() {
   const [liveMessage, setLiveMessage] = useState("");
   const [requireAdmission, setRequireAdmission] = useState(true);
   const [confirmEndOpen, setConfirmEndOpen] = useState(false);
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const [participantsOpen, setParticipantsOpen] = useState(false);
   const [participants, setParticipants] = useState([]);
   const [pendingRequests, setPendingRequests] = useState([]); // [{ userId, displayName }]
-  const [requestsOpen, setRequestsOpen] = useState(false);
   const [viewMode, setViewMode] = useState("grid"); // "grid" | "speaker"
   const [pinnedIdentity, setPinnedIdentity] = useState(null);
-  const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
   const [floatingReactions, setFloatingReactions] = useState([]);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const isHost = room && user && room.host_id === user.id;
   const me = participants.find((p) => p.userId === user?.id);
@@ -120,6 +127,14 @@ export default function Call() {
     setLiveMessage(text);
   }
 
+  // Defined at component scope (not inside the socket effect below) so it
+  // can also be called directly from JSX, e.g. MutedTalkingWarning's onWarn.
+  function flashToast(text) {
+    setToast(text);
+    announce(text);
+    setTimeout(() => setToast(null), 4000);
+  }
+
   useEffect(() => {
     const token = getAuthToken();
     if (!token) {
@@ -129,9 +144,9 @@ export default function Call() {
 
     function receiveMessage(msg, kind) {
       setMessages((prev) => [...prev, { ...msg, kind }]);
-      setPanelOpen((open) => {
-        if (!open) setUnread((n) => n + 1);
-        return open;
+      setActivePanel((panel) => {
+        if (panel !== "chat") setUnread((n) => n + 1);
+        return panel;
       });
       if (msg.userId !== user?.id) {
         announce(`${msg.displayName} says: ${msg.text}`);
@@ -143,14 +158,30 @@ export default function Call() {
       }
     }
 
-    function flashToast(text) {
-      setToast(text);
-      announce(text);
-      setTimeout(() => setToast(null), 4000);
-    }
-
     const socket = connectSocket(token);
     socketRef.current = socket;
+
+    // True once we've either gotten a media token or already shown some
+    // other error/navigated away — guards the connect-timeout below so it
+    // doesn't fire after the page has already moved past "connecting".
+    let settled = false;
+
+    // The page can otherwise sit on "Connecting…" forever if the socket
+    // connects but the server never responds (or never connects at all
+    // without erroring) — show a retryable error if nothing's arrived
+    // within a few seconds of opening the page.
+    const connectTimeout = setTimeout(() => {
+      if (!settled) {
+        setError({
+          reason: "generic",
+          detail: "This is taking longer than usual. Check your connection and try again.",
+        });
+      }
+    }, 10_000);
+
+    socket.on("connect_error", () => {
+      if (!settled) setError({ reason: "generic", detail: "Couldn't connect. Check your connection and try again." });
+    });
 
     // Re-joins on every connect, including Socket.IO's own reconnects after a
     // dropped connection — join_room is idempotent server-side.
@@ -158,16 +189,19 @@ export default function Call() {
 
     socket.on("join_result", (result) => {
       if (result.status === "ended") {
-        setError("This call has ended.");
+        settled = true;
+        setError({ reason: "ended" });
         return;
       }
       if (result.status === "cancelled") {
-        setError("This call was cancelled.");
+        settled = true;
+        setError({ reason: "cancelled" });
         return;
       }
       if (result.status !== "admitted") {
         // Direct link or a refresh landed here before admission — the lobby
         // owns that wait/deny flow, so hand off to it instead of duplicating it.
+        settled = true;
         navigate(`/rooms/${roomId}/lobby`);
         return;
       }
@@ -176,11 +210,15 @@ export default function Call() {
         apiFetch(`/api/rooms/${roomId}/token`, { method: "POST", body: JSON.stringify({ tabId: getTabId() }) }),
       ])
         .then(([roomInfo, tokenInfo]) => {
+          settled = true;
           setRoom(roomInfo);
           setRequireAdmission(roomInfo.require_admission);
           setConnection(tokenInfo);
         })
-        .catch((err) => setError(err.message));
+        .catch((err) => {
+          settled = true;
+          setError({ reason: "generic", detail: err.message });
+        });
     });
 
     socket.on("message_history", (history) => setMessages(history.map((m) => ({ ...m }))));
@@ -189,9 +227,9 @@ export default function Call() {
 
     socket.on("admission_mode", ({ requireAdmission: value }) => setRequireAdmission(value));
     socket.on("call_ended", () => navigate("/?callEnded=1"));
-    socket.on("removed_from_call", () => setError("The host removed you from this call."));
-    socket.on("participant_muted", ({ userId: targetId }) => {
-      if (targetId === user?.id) flashToast("You were muted by the host");
+    socket.on("removed_from_call", () => setError({ reason: "removed" }));
+    socket.on("participant_muted", ({ userId: targetId, actorName }) => {
+      if (targetId === user?.id) flashToast(`${actorName} muted you`);
     });
     socket.on("role_changed", ({ isCohost: granted }) => {
       flashToast(granted ? "You're now a co-host" : "Your co-host access was removed");
@@ -227,7 +265,10 @@ export default function Call() {
 
     socket.connect();
 
-    return () => socket.disconnect();
+    return () => {
+      clearTimeout(connectTimeout);
+      socket.disconnect();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomId, navigate]);
 
@@ -279,12 +320,16 @@ export default function Call() {
 
   function sendReaction(emoji) {
     socketRef.current?.emit("reaction", { emoji });
-    setReactionPickerOpen(false);
+    setActivePanel(null);
   }
 
   function openPanel() {
-    setPanelOpen(true);
+    setActivePanel("chat");
     setUnread(0);
+  }
+
+  function togglePanel(name) {
+    setActivePanel((current) => (current === name ? null : name));
   }
 
   function retryConnection() {
@@ -300,20 +345,30 @@ export default function Call() {
   }
 
   if (error) {
+    const errorTitle =
+      error.reason === "removed"
+        ? "You were removed from this call"
+        : error.reason === "ended"
+        ? "This call has ended"
+        : error.reason === "cancelled"
+        ? "This call was cancelled"
+        : "Couldn't join this call";
     return (
       <main className="flex min-h-screen flex-col items-center justify-center gap-3 bg-ink-950 px-6 text-center">
         <span className="flex h-11 w-11 items-center justify-center rounded-full bg-rose-500/10 text-rose-400">
           <AlertTriangle className="h-5 w-5" aria-hidden="true" />
         </span>
-        <p className="text-white">Couldn't join this call</p>
-        <p className="max-w-sm text-sm text-ink-400">{error}</p>
+        <p className="text-white">{errorTitle}</p>
+        {error.detail && <p className="max-w-sm text-sm text-ink-400">{error.detail}</p>}
         <div className="flex gap-3">
           <Button variant="secondary" onClick={() => navigate("/")}>
             Back home
           </Button>
-          <Button variant="primary" onClick={retryConnection}>
-            Try again
-          </Button>
+          {error.reason === "generic" && (
+            <Button variant="primary" onClick={retryConnection}>
+              Try again
+            </Button>
+          )}
         </div>
       </main>
     );
@@ -333,7 +388,10 @@ export default function Call() {
       <PreJoinScreen
         room={room}
         user={user}
-        onSubmit={(choices) => setPreflight(choices)}
+        onSubmit={(choices) => {
+          savePreflight(choices);
+          setPreflight(choices);
+        }}
         onCancel={() => navigate("/")}
       />
     );
@@ -357,22 +415,27 @@ export default function Call() {
         },
       }}
       data-lk-theme="default"
-      style={{ height: "100vh" }}
-      className="relative bg-ink-950"
+      style={{ height: "100dvh" }}
+      className="relative flex flex-col bg-ink-950"
       onDisconnected={() => navigate("/")}
-      onError={(err) => setError(err.message || "Couldn't connect to the call.")}
+      onError={(err) => setError({ reason: "generic", detail: err.message })}
     >
       <LayoutContextProvider>
       <div aria-live="polite" className="sr-only">
         {liveMessage}
       </div>
 
-      <ConnectionWatchdog onStuck={() => setError("This is taking longer than usual. Check your connection and try again.")} />
+      <ConnectionWatchdog
+        onStuck={() =>
+          setError({ reason: "generic", detail: "This is taking longer than usual. Check your connection and try again." })
+        }
+      />
+      <MediaJoinedReporter socketRef={socketRef} />
       <ReconnectingBanner />
-      <KeyboardShortcuts onToggleHand={toggleHand} onOpenChat={openPanel} onToggleShortcuts={() => setShortcutsOpen((v) => !v)} />
-      <MutedTalkingWarning onWarn={() => setToast("You're talking, but you're muted")} />
+      <KeyboardShortcuts onToggleHand={toggleHand} onOpenChat={openPanel} onToggleShortcuts={() => togglePanel("shortcuts")} />
+      <MutedTalkingWarning onWarn={() => flashToast("You're talking, but you're muted")} audioDeviceId={preflight.audioDeviceId} />
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-ink-950 px-4 py-3">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-ink-950 px-4 py-3">
         <div className="flex min-w-0 items-center gap-3">
           <Logo tone="inverted" />
           <span className="h-5 w-px bg-white/10" aria-hidden="true" />
@@ -406,16 +469,18 @@ export default function Call() {
               ) : (
                 <LockOpen className="h-3 w-3" aria-hidden="true" />
               )}
-              {requireAdmission ? "Admission required" : "Open to anyone"}
+              {requireAdmission ? "Lobby on" : "Lobby off"}
             </button>
           )}
           <Badge status="live">Live</Badge>
         </div>
       </div>
 
-      <CallLayout viewMode={viewMode} pinnedIdentity={pinnedIdentity} onTileClick={onTileClick} />
+      <div className="min-h-0 flex-1">
+        <CallLayout viewMode={viewMode} pinnedIdentity={pinnedIdentity} onTileClick={onTileClick} />
+      </div>
 
-      <div className="flex flex-wrap items-center justify-center gap-3 border-t border-white/10 bg-ink-950 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-center gap-3 border-t border-white/10 bg-ink-950 py-2">
         <ControlBar controls={{ chat: false, screenShare: true, settings: true }} />
         <button
           type="button"
@@ -431,29 +496,6 @@ export default function Call() {
         </button>
         <button
           type="button"
-          onClick={() => setViewMode((v) => (v === "grid" ? "speaker" : "grid"))}
-          aria-pressed={viewMode === "speaker"}
-          aria-label={viewMode === "grid" ? "Switch to speaker view" : "Switch to grid view"}
-          title={viewMode === "grid" ? "Speaker view" : "Grid view"}
-          className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
-        >
-          {viewMode === "grid" ? <Rows3 className="h-4 w-4" aria-hidden="true" /> : <LayoutGrid className="h-4 w-4" aria-hidden="true" />}
-        </button>
-        <BackgroundBlurToggle />
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setReactionPickerOpen((v) => !v)}
-            aria-label="Send a reaction"
-            aria-expanded={reactionPickerOpen}
-            title="Reactions"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
-          >
-            <Smile className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
-        <button
-          type="button"
           onClick={openPanel}
           aria-label="Open chat"
           className="relative inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
@@ -466,50 +508,94 @@ export default function Call() {
             </span>
           )}
         </button>
+
+        {/* Everything below is secondary — on narrow screens it collapses
+            into the "More" button so the primary row (mic/camera/hand/chat/
+            leave, from ControlBar plus the two buttons above) never wraps. */}
         <button
           type="button"
-          onClick={() => setParticipantsOpen((v) => !v)}
+          onClick={() => setViewMode((v) => (v === "grid" ? "speaker" : "grid"))}
+          aria-pressed={viewMode === "speaker"}
+          aria-label={viewMode === "grid" ? "Switch to speaker view" : "Switch to grid view"}
+          title={viewMode === "grid" ? "Speaker view" : "Grid view"}
+          className="hidden h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 sm:inline-flex"
+        >
+          {viewMode === "grid" ? <Rows3 className="h-4 w-4" aria-hidden="true" /> : <LayoutGrid className="h-4 w-4" aria-hidden="true" />}
+        </button>
+        <span className="hidden sm:inline-flex">
+          <BackgroundBlurToggle />
+        </span>
+        <div className="relative hidden sm:block">
+          <button
+            type="button"
+            onClick={() => togglePanel("reactions")}
+            aria-label="Send a reaction"
+            aria-expanded={activePanel === "reactions"}
+            title="Reactions"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
+          >
+            <Smile className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={() => togglePanel("participants")}
           aria-label={`Participants (${participants.length})`}
-          className="relative inline-flex h-9 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-medium text-white hover:bg-white/20"
+          className="relative hidden h-9 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-medium text-white hover:bg-white/20 sm:inline-flex"
         >
           <Users className="h-4 w-4" aria-hidden="true" />
           {participants.length}
         </button>
-        {isHost && (
+        {canManage && (
           <button
             type="button"
-            onClick={() => setRequestsOpen((v) => !v)}
-            aria-label={`Waiting to join (${pendingRequests.length})`}
-            className="relative inline-flex h-9 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-medium text-white hover:bg-white/20"
+            onClick={() => togglePanel("requests")}
+            aria-label={`Lobby (${pendingRequests.length} waiting)`}
+            className="relative hidden h-9 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-medium text-white hover:bg-white/20 sm:inline-flex"
           >
             <UserCheck className="h-4 w-4" aria-hidden="true" />
-            Waiting
-            {pendingRequests.length > 0 && (
-              <span className="flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-accent-500 px-1 text-[10px] font-semibold text-ink-950">
-                {pendingRequests.length}
-              </span>
-            )}
+            {pendingRequests.length > 0 ? `Lobby (${pendingRequests.length})` : "Lobby"}
           </button>
         )}
         <button
           type="button"
-          onClick={() => setDetailsOpen((v) => !v)}
+          onClick={() => togglePanel("details")}
           aria-label="Call details"
-          className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-medium text-white hover:bg-white/20"
+          className="hidden h-9 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-medium text-white hover:bg-white/20 sm:inline-flex"
         >
           <Info className="h-4 w-4" aria-hidden="true" />
           Call details
+        </button>
+        <button
+          type="button"
+          onClick={() => togglePanel("shortcuts")}
+          aria-label="Keyboard shortcuts"
+          className="hidden h-9 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-medium text-white hover:bg-white/20 sm:inline-flex"
+        >
+          <Keyboard className="h-4 w-4" aria-hidden="true" />
+          Shortcuts
         </button>
         {isHost && (
           <button
             type="button"
             onClick={() => setConfirmEndOpen(true)}
-            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-rose-600 px-4 text-sm font-medium text-white hover:bg-rose-500"
+            className="hidden h-9 items-center gap-1.5 rounded-full bg-rose-600 px-4 text-sm font-medium text-white hover:bg-rose-500 sm:inline-flex"
           >
             <PhoneOff className="h-4 w-4" aria-hidden="true" />
             End call
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={() => togglePanel("more")}
+          aria-label="More options"
+          aria-expanded={activePanel === "more"}
+          className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-medium text-white hover:bg-white/20 sm:hidden"
+        >
+          <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+          More
+        </button>
       </div>
 
       <RoomAudioRenderer />
@@ -528,7 +614,7 @@ export default function Call() {
         </div>
       )}
 
-      {reactionPickerOpen && (
+      {activePanel === "reactions" && (
         <div className="absolute bottom-20 left-1/2 z-30 flex -translate-x-1/2 gap-1 rounded-full bg-ink-900 p-2 shadow-popover ring-1 ring-white/10 animate-fade-in">
           {REACTION_EMOJIS.map((emoji) => (
             <button
@@ -552,8 +638,8 @@ export default function Call() {
         ))}
       </div>
 
-      {detailsOpen && (
-        <FloatingPanel title="Call details" onClose={() => setDetailsOpen(false)} labelledBy="call-details-title">
+      {activePanel === "details" && (
+        <FloatingPanel title="Call details" onClose={() => setActivePanel(null)} labelledBy="call-details-title">
           <p className="mt-1 truncate text-sm text-ink-400">{room?.title}</p>
           <div className="mt-3 flex items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-2">
             <span className="flex-1 truncate text-sm text-ink-100">{shareLink}</span>
@@ -562,8 +648,8 @@ export default function Call() {
         </FloatingPanel>
       )}
 
-      {participantsOpen && (
-        <FloatingPanel title={`Participants (${participants.length})`} onClose={() => setParticipantsOpen(false)}>
+      {activePanel === "participants" && (
+        <FloatingPanel title={`Participants (${participants.length})`} onClose={() => setActivePanel(null)}>
           {canManage && raisedHands.length > 0 && (
             <button
               type="button"
@@ -583,6 +669,12 @@ export default function Call() {
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span className="truncate">{p.displayName}</span>
                     {isSelf && <span className="shrink-0 text-xs text-ink-400">(you)</span>}
+                    {!p.mediaJoined && (
+                      <span className="inline-flex shrink-0 items-center gap-1 text-xs text-ink-400">
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        Joining…
+                      </span>
+                    )}
                     {p.role === "host" && (
                       <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-xs text-ink-300">
                         <Crown className="h-3 w-3" aria-hidden="true" />
@@ -636,8 +728,8 @@ export default function Call() {
         </FloatingPanel>
       )}
 
-      {isHost && requestsOpen && (
-        <FloatingPanel title="Waiting to join" onClose={() => setRequestsOpen(false)}>
+      {canManage && activePanel === "requests" && (
+        <FloatingPanel title="Waiting to join" onClose={() => setActivePanel(null)}>
           {pendingRequests.length === 0 ? (
             <p className="mt-2 text-sm text-ink-400">No one is waiting right now.</p>
           ) : (
@@ -672,27 +764,97 @@ export default function Call() {
         </FloatingPanel>
       )}
 
-      {shortcutsOpen && (
-        <FloatingPanel title="Keyboard shortcuts" onClose={() => setShortcutsOpen(false)}>
+      {activePanel === "shortcuts" && (
+        <FloatingPanel title="Keyboard shortcuts" onClose={() => setActivePanel(null)}>
           <ul className="mt-2 space-y-1.5 text-sm text-ink-200">
-            <li className="flex justify-between"><span>Mute / unmute</span><kbd className="rounded bg-white/10 px-1.5 py-0.5 text-xs">M</kbd></li>
-            <li className="flex justify-between"><span>Camera on / off</span><kbd className="rounded bg-white/10 px-1.5 py-0.5 text-xs">V</kbd></li>
-            <li className="flex justify-between"><span>Raise / lower hand</span><kbd className="rounded bg-white/10 px-1.5 py-0.5 text-xs">H</kbd></li>
-            <li className="flex justify-between"><span>Open chat</span><kbd className="rounded bg-white/10 px-1.5 py-0.5 text-xs">C</kbd></li>
-            <li className="flex justify-between"><span>This list</span><kbd className="rounded bg-white/10 px-1.5 py-0.5 text-xs">?</kbd></li>
+            <li className="flex justify-between"><span>Mute / unmute</span><kbd className="rounded bg-white/10 px-1.5 py-0.5 text-xs">Ctrl/⌘ + D</kbd></li>
+            <li className="flex justify-between"><span>Camera on / off</span><kbd className="rounded bg-white/10 px-1.5 py-0.5 text-xs">Ctrl/⌘ + E</kbd></li>
+            <li className="flex justify-between"><span>Raise / lower hand</span><kbd className="rounded bg-white/10 px-1.5 py-0.5 text-xs">Ctrl/⌘ + Alt + H</kbd></li>
+            <li className="flex justify-between"><span>Open chat</span><kbd className="rounded bg-white/10 px-1.5 py-0.5 text-xs">Ctrl/⌘ + Alt + C</kbd></li>
+            <li className="flex justify-between"><span>This list</span><kbd className="rounded bg-white/10 px-1.5 py-0.5 text-xs">Ctrl/⌘ + /</kbd></li>
           </ul>
         </FloatingPanel>
       )}
 
+      {activePanel === "more" && (
+        <FloatingPanel title="More options" onClose={() => setActivePanel(null)}>
+          <div className="mt-2 flex flex-col gap-1">
+            <button
+              type="button"
+              onClick={() => setViewMode((v) => (v === "grid" ? "speaker" : "grid"))}
+              className="flex items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-ink-100 hover:bg-white/10"
+            >
+              {viewMode === "grid" ? <Rows3 className="h-4 w-4" aria-hidden="true" /> : <LayoutGrid className="h-4 w-4" aria-hidden="true" />}
+              {viewMode === "grid" ? "Switch to speaker view" : "Switch to grid view"}
+            </button>
+            <button
+              type="button"
+              onClick={() => togglePanel("reactions")}
+              className="flex items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-ink-100 hover:bg-white/10"
+            >
+              <Smile className="h-4 w-4" aria-hidden="true" />
+              Reactions
+            </button>
+            <button
+              type="button"
+              onClick={() => togglePanel("participants")}
+              className="flex items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-ink-100 hover:bg-white/10"
+            >
+              <Users className="h-4 w-4" aria-hidden="true" />
+              Participants ({participants.length})
+            </button>
+            {canManage && (
+              <button
+                type="button"
+                onClick={() => togglePanel("requests")}
+                className="flex items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-ink-100 hover:bg-white/10"
+              >
+                <UserCheck className="h-4 w-4" aria-hidden="true" />
+                {pendingRequests.length > 0 ? `Lobby (${pendingRequests.length})` : "Lobby"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => togglePanel("details")}
+              className="flex items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-ink-100 hover:bg-white/10"
+            >
+              <Info className="h-4 w-4" aria-hidden="true" />
+              Call details
+            </button>
+            <button
+              type="button"
+              onClick={() => togglePanel("shortcuts")}
+              className="flex items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-ink-100 hover:bg-white/10"
+            >
+              <Keyboard className="h-4 w-4" aria-hidden="true" />
+              Keyboard shortcuts
+            </button>
+            {isHost && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePanel(null);
+                  setConfirmEndOpen(true);
+                }}
+                className="flex items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-rose-400 hover:bg-rose-500/10"
+              >
+                <PhoneOff className="h-4 w-4" aria-hidden="true" />
+                End call
+              </button>
+            )}
+          </div>
+        </FloatingPanel>
+      )}
+
       {toast && (
-        <div className="absolute left-1/2 top-16 -translate-x-1/2 animate-fade-in rounded-full bg-ink-900/95 px-4 py-2 text-sm text-white shadow-popover ring-1 ring-white/10">
+        <div className="absolute left-1/2 top-28 -translate-x-1/2 animate-fade-in rounded-full bg-ink-900/95 px-4 py-2 text-sm text-white shadow-popover ring-1 ring-white/10">
           {toast}
         </div>
       )}
 
       <ChatPanel
-        open={panelOpen}
-        onClose={() => setPanelOpen(false)}
+        open={activePanel === "chat"}
+        onClose={() => setActivePanel(null)}
         messages={messages}
         myUserId={user?.id}
         chatInput={chatInput}
@@ -703,7 +865,12 @@ export default function Call() {
       />
 
       {confirmEndOpen && (
-        <Modal onClose={() => setConfirmEndOpen(false)} labelledBy="end-call-title">
+        <Modal
+          onClose={() => setConfirmEndOpen(false)}
+          labelledBy="end-call-title"
+          fixed={false}
+          className="w-full max-w-sm rounded-2xl bg-ink-900 p-6 text-center shadow-popover ring-1 ring-white/10"
+        >
           <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-rose-500/10 text-rose-400">
             <PhoneOff className="h-5 w-5" aria-hidden="true" />
           </span>
@@ -738,13 +905,16 @@ function PreJoinScreen({ room, user, onSubmit, onCancel }) {
       </div>
       {room?.title && <p className="mb-4 text-center text-sm text-ink-400">Joining "{room.title}"</p>}
       <div className="w-full max-w-lg overflow-hidden rounded-2xl ring-1 ring-white/10">
+        {/* PreJoin's own "Your name" field has no effect on the call (it's
+            never read back) — hidden rather than left looking like a working
+            name changer. Changing your name belongs in Account settings. */}
+        <style>{`.lk-prejoin #username { display: none; }`}</style>
         <PreJoin
           defaults={{ username: user?.display_name ?? "", videoEnabled: true, audioEnabled: true }}
           onSubmit={onSubmit}
           joinLabel="Join call"
           micLabel="Microphone"
           camLabel="Camera"
-          userLabel="Your name"
         />
       </div>
       <button type="button" onClick={onCancel} className="mt-4 text-sm font-medium text-ink-400 hover:text-white">
@@ -752,6 +922,23 @@ function PreJoinScreen({ room, user, onSubmit, onCancel }) {
       </button>
     </main>
   );
+}
+
+// Tells the server once LiveKit's media connection is actually up, so
+// presence can stop listing this person as "Joining…" — being admitted past
+// the lobby only means the socket is connected, not that their camera/mic
+// are actually in the call yet.
+function MediaJoinedReporter({ socketRef }) {
+  const state = useConnectionState();
+  useEffect(() => {
+    // Fires once per transition into Connected — including after a dropped
+    // connection reconnects, since the server clears this flag on a full
+    // socket disconnect and needs to hear it again.
+    if (state === ConnectionState.Connected) {
+      socketRef.current?.emit("media_joined");
+    }
+  }, [state, socketRef]);
+  return null;
 }
 
 // Watches LiveKit's own connection state; if it's stuck mid-connect for too
@@ -803,24 +990,23 @@ function CallTimer() {
 
 // Independent of LiveKit's own mic-mute state on purpose: it watches the raw
 // microphone signal so it still works even though a muted published track
-// stops carrying audio.
-function MutedTalkingWarning({ onWarn }) {
+// stops carrying audio. Only actually opens the mic while muted — there's
+// nothing useful to warn about while unmuted — and on the device chosen on
+// the preview screen, not whatever the browser's default happens to be.
+function MutedTalkingWarning({ onWarn, audioDeviceId }) {
   const { isMicrophoneEnabled } = useLocalParticipant();
-  const mutedRef = useRef(!isMicrophoneEnabled);
   const lastWarnRef = useRef(0);
 
   useEffect(() => {
-    mutedRef.current = !isMicrophoneEnabled;
-  }, [isMicrophoneEnabled]);
+    if (isMicrophoneEnabled) return undefined;
 
-  useEffect(() => {
     let stream;
     let audioCtx;
     let raf;
     let cancelled = false;
 
     navigator.mediaDevices
-      ?.getUserMedia({ audio: true })
+      ?.getUserMedia({ audio: audioDeviceId ? { deviceId: { exact: audioDeviceId } } : true })
       .then((s) => {
         if (cancelled) {
           s.getTracks().forEach((t) => t.stop());
@@ -837,7 +1023,7 @@ function MutedTalkingWarning({ onWarn }) {
         function tick() {
           analyser.getByteFrequencyData(data);
           const avg = data.reduce((a, b) => a + b, 0) / data.length;
-          if (mutedRef.current && avg > 18) {
+          if (avg > 18) {
             const now = Date.now();
             if (now - lastWarnRef.current > 6000) {
               lastWarnRef.current = now;
@@ -857,11 +1043,16 @@ function MutedTalkingWarning({ onWarn }) {
       stream?.getTracks().forEach((t) => t.stop());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [isMicrophoneEnabled, audioDeviceId]);
 
   return null;
 }
 
+// Every shortcut requires Ctrl/Cmd (WCAG 2.1.4: a shortcut using only a
+// letter/punctuation/symbol character must be turned off, remapped to need
+// a modifier, or active only on focus) — so a bare letter key, as a
+// screen-reader or voice-control user might press for their own purposes,
+// never triggers anything here.
 function KeyboardShortcuts({ onToggleHand, onOpenChat, onToggleShortcuts }) {
   const { localParticipant, isMicrophoneEnabled, isCameraEnabled } = useLocalParticipant();
 
@@ -869,29 +1060,26 @@ function KeyboardShortcuts({ onToggleHand, onOpenChat, onToggleShortcuts }) {
     function onKeyDown(e) {
       const tag = document.activeElement?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || document.activeElement?.isContentEditable) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      switch (e.key) {
-        case "m":
-        case "M":
-          localParticipant.setMicrophoneEnabled(!isMicrophoneEnabled);
-          break;
-        case "v":
-        case "V":
-          localParticipant.setCameraEnabled(!isCameraEnabled);
-          break;
-        case "h":
-        case "H":
-          onToggleHand();
-          break;
-        case "c":
-        case "C":
-          onOpenChat();
-          break;
-        case "?":
-          onToggleShortcuts();
-          break;
-        default:
-          break;
+
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+
+      const key = e.key.toLowerCase();
+      if (!e.altKey && key === "d") {
+        e.preventDefault();
+        localParticipant.setMicrophoneEnabled(!isMicrophoneEnabled);
+      } else if (!e.altKey && key === "e") {
+        e.preventDefault();
+        localParticipant.setCameraEnabled(!isCameraEnabled);
+      } else if (e.altKey && key === "h") {
+        e.preventDefault();
+        onToggleHand();
+      } else if (e.altKey && key === "c") {
+        e.preventDefault();
+        onOpenChat();
+      } else if (!e.altKey && (key === "/" || key === "?")) {
+        e.preventDefault();
+        onToggleShortcuts();
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -949,59 +1137,6 @@ function BackgroundBlurToggle() {
   );
 }
 
-// Escape-to-close + a basic focus trap for anything that blocks the rest of
-// the page (a true modal dialog), as opposed to FloatingPanel's popovers
-// which don't block interaction with the call behind them.
-function useDialogA11y(onClose) {
-  const ref = useRef(null);
-  useEffect(() => {
-    const node = ref.current;
-    node?.focus();
-
-    function onKeyDown(e) {
-      if (e.key === "Escape") {
-        onClose();
-        return;
-      }
-      if (e.key !== "Tab" || !node) return;
-      const focusable = node.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
-      if (focusable.length === 0) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  return ref;
-}
-
-function Modal({ onClose, labelledBy, children }) {
-  const ref = useDialogA11y(onClose);
-  return (
-    <div className="absolute inset-0 z-40 flex items-center justify-center bg-ink-950/70 px-6" onClick={onClose}>
-      <div
-        ref={ref}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={labelledBy}
-        tabIndex={-1}
-        className="w-full max-w-sm rounded-2xl bg-ink-900 p-6 text-center shadow-popover ring-1 ring-white/10 outline-none"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {children}
-      </div>
-    </div>
-  );
-}
-
 function FloatingPanel({ title, onClose, labelledBy, children }) {
   const titleId = labelledBy ?? `panel-title-${title.replace(/\s+/g, "-").toLowerCase()}`;
   useEffect(() => {
@@ -1041,7 +1176,10 @@ function CallLayout({ viewMode, pinnedIdentity, onTileClick }) {
   // whose camera is off — not one tile per track (which would also add a
   // tile for each audio-only microphone track).
   const tracks = useTracks([{ source: Track.Source.Camera, withPlaceholder: true }]);
-  const height = "calc(100vh - 128px)";
+  // Fills its flex parent (a flex-1 wrapper between the header and control
+  // bar) instead of subtracting their heights by hand — stays correct however
+  // tall those get, including when the control bar wraps on a narrow screen.
+  const height = "100%";
 
   function handleClick(evt) {
     if (evt?.participant?.identity) onTileClick(evt.participant.identity);

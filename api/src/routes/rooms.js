@@ -14,7 +14,7 @@ roomsRouter.use(requireAuth);
 // mistyped link (e.g. /rooms/abc/lobby) gets a clean 404 instead of an
 // "invalid input syntax for type uuid" error reaching Postgres.
 roomsRouter.param("id", (req, res, next, id) => {
-  if (!isUuid(id)) return res.status(404).json({ error: "room not found" });
+  if (!isUuid(id)) return res.status(404).json({ error: "room_not_found" });
   next();
 });
 
@@ -22,15 +22,15 @@ roomsRouter.param("id", (req, res, next, id) => {
 roomsRouter.post("/", async (req, res) => {
   const { title, scheduledFor, requireAdmission, participantIds } = req.body ?? {};
   if (!title || typeof title !== "string" || !title.trim()) {
-    return res.status(400).json({ error: "title is required" });
+    return res.status(400).json({ error: "call_name_required" });
   }
   if (title.trim().length > 200) {
-    return res.status(400).json({ error: "title is too long" });
+    return res.status(400).json({ error: "call_name_required" });
   }
   if (scheduledFor != null) {
     const when = Date.parse(scheduledFor);
-    if (Number.isNaN(when)) return res.status(400).json({ error: "scheduledFor must be a valid date" });
-    if (when < Date.now() - 60_000) return res.status(400).json({ error: "scheduledFor can't be in the past" });
+    if (Number.isNaN(when)) return res.status(400).json({ error: "invalid_date" });
+    if (when < Date.now() - 60_000) return res.status(400).json({ error: "date_in_past" });
   }
 
   const livekitRoom = `room-${crypto.randomUUID()}`;
@@ -57,11 +57,15 @@ roomsRouter.post("/", async (req, res) => {
     // per-user room (sockets/index.js), so a REST route can reach them too.
     const io = getIo();
     if (io && invited.length > 0) {
+      // req.user.displayName comes from the login token, which goes stale
+      // after a rename — read the host's current name instead.
+      const { rows: hostRows } = await pool.query("SELECT display_name FROM users WHERE id = $1", [req.user.id]);
+      const hostDisplayName = hostRows[0]?.display_name ?? req.user.displayName;
       for (const { user_id: inviteeId } of invited) {
         io.to(`user:${inviteeId}`).emit("invited", {
           roomId: room.id,
           title: room.title,
-          hostDisplayName: req.user.displayName,
+          hostDisplayName,
           scheduledFor: room.scheduled_for,
         });
       }
@@ -75,7 +79,8 @@ roomsRouter.post("/", async (req, res) => {
 roomsRouter.get("/", async (req, res) => {
   const { rows } = await pool.query(
     `SELECT r.id, r.title, r.status, r.scheduled_for, r.require_admission, r.created_at, r.ended_at,
-            (r.host_id = $1) AS is_host, h.display_name AS host_display_name
+            (r.host_id = $1) AS is_host, h.display_name AS host_display_name,
+            EXISTS (SELECT 1 FROM room_invites ri WHERE ri.room_id = r.id AND ri.user_id = $1) AS is_invited
      FROM rooms r
      JOIN users h ON h.id = r.host_id
      WHERE r.host_id = $1
@@ -94,7 +99,7 @@ roomsRouter.get("/:id", async (req, res) => {
      FROM rooms WHERE id = $1`,
     [req.params.id]
   );
-  if (rows.length === 0) return res.status(404).json({ error: "room not found" });
+  if (rows.length === 0) return res.status(404).json({ error: "room_not_found" });
   res.json(rows[0]);
 });
 
@@ -103,20 +108,20 @@ roomsRouter.get("/:id", async (req, res) => {
 roomsRouter.patch("/:id", async (req, res) => {
   const { rows } = await pool.query("SELECT id, host_id, status FROM rooms WHERE id = $1", [req.params.id]);
   const room = rows[0];
-  if (!room) return res.status(404).json({ error: "room not found" });
-  if (room.host_id !== req.user.id) return res.status(403).json({ error: "only the host can edit this call" });
+  if (!room) return res.status(404).json({ error: "room_not_found" });
+  if (room.host_id !== req.user.id) return res.status(403).json({ error: "not_host" });
   if (room.status !== "waiting") {
-    return res.status(409).json({ error: "this call has already started and can't be edited" });
+    return res.status(409).json({ error: "call_already_started" });
   }
 
   const { title, scheduledFor, requireAdmission } = req.body ?? {};
   if (title != null && (typeof title !== "string" || !title.trim() || title.trim().length > 200)) {
-    return res.status(400).json({ error: "title must be 1-200 characters" });
+    return res.status(400).json({ error: "call_name_required" });
   }
   if (scheduledFor !== undefined && scheduledFor !== null) {
     const when = Date.parse(scheduledFor);
-    if (Number.isNaN(when)) return res.status(400).json({ error: "scheduledFor must be a valid date" });
-    if (when < Date.now() - 60_000) return res.status(400).json({ error: "scheduledFor can't be in the past" });
+    if (Number.isNaN(when)) return res.status(400).json({ error: "invalid_date" });
+    if (when < Date.now() - 60_000) return res.status(400).json({ error: "date_in_past" });
   }
 
   const { rows: updated } = await pool.query(
@@ -137,13 +142,13 @@ roomsRouter.patch("/:id", async (req, res) => {
 roomsRouter.delete("/:id", async (req, res) => {
   const { rows } = await pool.query("SELECT id, host_id, status FROM rooms WHERE id = $1", [req.params.id]);
   const room = rows[0];
-  if (!room) return res.status(404).json({ error: "room not found" });
-  if (room.host_id !== req.user.id) return res.status(403).json({ error: "only the host can cancel this call" });
+  if (!room) return res.status(404).json({ error: "room_not_found" });
+  if (room.host_id !== req.user.id) return res.status(403).json({ error: "not_host" });
   if (room.status === "live") {
-    return res.status(409).json({ error: "this call is in progress — end it from inside the call instead" });
+    return res.status(409).json({ error: "call_in_progress" });
   }
   if (room.status === "cancelled" || room.status === "ended") {
-    return res.status(409).json({ error: "this call is already over" });
+    return res.status(409).json({ error: "call_already_over" });
   }
 
   await pool.query("UPDATE rooms SET status = 'cancelled' WHERE id = $1", [req.params.id]);
@@ -160,9 +165,9 @@ roomsRouter.post("/:id/token", async (req, res) => {
     [req.params.id]
   );
   const room = rows[0];
-  if (!room) return res.status(404).json({ error: "room not found" });
-  if (room.status === "ended") return res.status(410).json({ error: "this call has ended" });
-  if (room.status === "cancelled") return res.status(410).json({ error: "this call was cancelled" });
+  if (!room) return res.status(404).json({ error: "room_not_found" });
+  if (room.status === "ended") return res.status(410).json({ error: "call_ended" });
+  if (room.status === "cancelled") return res.status(410).json({ error: "call_cancelled" });
 
   const isHost = room.host_id === req.user.id;
   if (!isHost) {
@@ -170,7 +175,7 @@ roomsRouter.post("/:id/token", async (req, res) => {
       "SELECT 1 FROM room_participants WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL",
       [room.id, req.user.id]
     );
-    if (rowCount === 0) return res.status(403).json({ error: "join the lobby first" });
+    if (rowCount === 0) return res.status(403).json({ error: "not_admitted" });
   }
 
   // tabId (one random id per browser tab, generated client-side) keeps each
@@ -179,9 +184,15 @@ roomsRouter.post("/:id/token", async (req, res) => {
   const tabId = typeof req.body?.tabId === "string" ? req.body.tabId.slice(0, 64) : null;
   const identity = tabId ? `${req.user.id}:${tabId}` : req.user.id;
 
+  // req.user.displayName comes from the login token, which goes stale the
+  // moment someone renames themselves in Account — read the current name
+  // from the database instead, so the video tile always matches it.
+  const { rows: userRows } = await pool.query("SELECT display_name FROM users WHERE id = $1", [req.user.id]);
+  const currentDisplayName = userRows[0]?.display_name ?? req.user.displayName;
+
   const at = new AccessToken(process.env.LIVEKIT_API_KEY, process.env.LIVEKIT_API_SECRET, {
     identity,
-    name: req.user.displayName,
+    name: currentDisplayName,
   });
   at.addGrant({ roomJoin: true, room: room.livekit_room, canPublish: true, canSubscribe: true });
 
@@ -190,10 +201,10 @@ roomsRouter.post("/:id/token", async (req, res) => {
 
 // GET /api/rooms/:id/transcript?q= -> captions + chat in time order, optional search
 roomsRouter.get("/:id/transcript", (req, res) => {
-  res.status(501).json({ error: "not implemented" });
+  res.status(501).json({ error: "not_implemented" });
 });
 
 // GET /api/rooms/:id/summary -> the AI summary
 roomsRouter.get("/:id/summary", (req, res) => {
-  res.status(501).json({ error: "not implemented" });
+  res.status(501).json({ error: "not_implemented" });
 });

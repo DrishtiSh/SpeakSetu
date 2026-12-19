@@ -8,11 +8,11 @@
 //   lobby:<roomId>  guests waiting on admission — held here until admit/deny
 //
 // A few pieces of per-room state live only in this process' memory (pending
-// lobby requests, raised hands, per-user tab counts) rather than the
-// database, since they're ephemeral and only ever need to be read back by
-// sockets connected to this same server. That's fine at this project's
-// self-hosted, single-instance scale; a future horizontally-scaled
-// deployment would need to move these into Redis alongside the adapter.
+// lobby requests, raised hands, per-user tab counts, who has actually joined
+// media) rather than the database, since they're ephemeral and only ever
+// need to be read back by sockets connected to this same server. That's fine
+// at this project's self-hosted, single-instance scale; running more than
+// one API server would need these moved into Redis alongside the adapter.
 
 import { RoomServiceClient, TrackSource } from "livekit-server-sdk";
 import { pool } from "../db/pool.js";
@@ -28,6 +28,10 @@ const roomService = new RoomServiceClient(
 const MAX_MESSAGE_LENGTH = 2000;
 const MESSAGE_RATE_LIMIT = { max: 10, windowMs: 10_000 };
 const MESSAGE_HISTORY_LIMIT = 50;
+// Keep in sync with REACTION_EMOJIS in web/src/pages/Call.jsx — the only
+// reactions the picker ever sends, so anything else is a forged event.
+const ALLOWED_REACTION_EMOJIS = new Set(["👍", "❤️", "😂", "😮", "👏", "🎉"]);
+const ALLOWED_MESSAGE_LANGS = new Set(["en", "hi"]);
 
 // roomId -> Map<userId, { displayName }> — guests currently waiting on the host.
 const pendingLobbyRequests = new Map();
@@ -36,6 +40,10 @@ const raisedHandsByRoom = new Map();
 // "roomId:userId" -> number of connected tabs/sockets, so closing one tab
 // doesn't mark someone as having left while another tab is still connected.
 const activeConnections = new Map();
+// roomId -> Set<userId> — who has actually connected media (LiveKit reported
+// Connected), as opposed to merely being admitted past the lobby. Presence
+// shows anyone admitted-but-not-in-this-set as still "Joining…".
+const mediaJoinedByRoom = new Map();
 // socket.id -> timestamps[] — per-socket chat rate limiting.
 const messageTimestamps = new Map();
 
@@ -84,6 +92,18 @@ async function hasEverParticipated(roomId, userId) {
   return rows.length > 0;
 }
 
+// A removed guest's most recent participant row is marked role='removed'
+// (markRemoved, below) — checked ahead of hasEverParticipated so a removal
+// always wins over "they've been here before, skip the lobby."
+async function wasRemoved(roomId, userId) {
+  const { rows } = await pool.query(
+    `SELECT role FROM room_participants WHERE room_id = $1 AND user_id = $2
+     ORDER BY joined_at DESC LIMIT 1`,
+    [roomId, userId]
+  );
+  return rows[0]?.role === "removed";
+}
+
 // A guest the host explicitly invited is pre-approved — they skip the lobby
 // the same as a returning guest, even the first time they join.
 async function isInvited(roomId, userId) {
@@ -124,6 +144,18 @@ async function closeParticipant(roomId, userId) {
   );
 }
 
+// Marks the most recent participant row (open or already closed) as removed,
+// so wasRemoved() can recognize this person even if they'd already left by
+// the time the host acted on a stale participant list.
+async function markRemoved(roomId, userId) {
+  await pool.query(
+    `UPDATE room_participants SET role = 'removed', left_at = COALESCE(left_at, now())
+     WHERE room_id = $1 AND user_id = $2
+       AND joined_at = (SELECT MAX(joined_at) FROM room_participants WHERE room_id = $1 AND user_id = $2)`,
+    [roomId, userId]
+  );
+}
+
 async function markRoomLive(room) {
   if (room.status === "waiting") {
     await pool.query("UPDATE rooms SET status = 'live' WHERE id = $1", [room.id]);
@@ -139,7 +171,8 @@ async function getPresence(roomId) {
      ORDER BY rp.joined_at ASC`,
     [roomId]
   );
-  return rows;
+  const mediaJoined = mediaJoinedByRoom.get(roomId);
+  return rows.map((row) => ({ ...row, mediaJoined: mediaJoined?.has(row.userId) ?? false }));
 }
 
 async function getMessageHistory(roomId) {
@@ -165,30 +198,39 @@ async function admitToRoom(io, socket, room, isHost) {
   socket.leave(`lobby:${room.id}`);
   pendingLobbyRequests.get(room.id)?.delete(socket.data.userId);
   socket.data.pendingRoomId = null;
+
+  // Idempotent: re-sending join_room on a socket that's already admitted
+  // here (e.g. the call page's "Try again") must not double-count a
+  // connection or re-insert a participant row.
+  const alreadyAdmitted = socket.rooms.has(`room:${room.id}`);
+
   socket.data.roomId = room.id;
   socket.data.isHost = isHost;
   socket.data.isCohost = !isHost && (await wasCohost(room.id, socket.data.userId));
 
-  const key = connectionKey(room.id, socket.data.userId);
-  const count = activeConnections.get(key) ?? 0;
-  activeConnections.set(key, count + 1);
+  if (!alreadyAdmitted) {
+    const key = connectionKey(room.id, socket.data.userId);
+    const count = activeConnections.get(key) ?? 0;
+    activeConnections.set(key, count + 1);
 
-  if (count === 0 && !(await hasOpenParticipant(room.id, socket.data.userId))) {
-    await openParticipant(room.id, socket.data.userId, isHost ? "host" : socket.data.isCohost ? "cohost" : "guest");
+    if (count === 0 && !(await hasOpenParticipant(room.id, socket.data.userId))) {
+      await openParticipant(room.id, socket.data.userId, isHost ? "host" : socket.data.isCohost ? "cohost" : "guest");
+    }
+    await markRoomLive(room);
+
+    socket.join(`room:${room.id}`);
+    if (isHost || socket.data.isCohost) socket.join(`host:${room.id}`);
   }
-  await markRoomLive(room);
-
-  socket.join(`room:${room.id}`);
-  if (isHost) socket.join(`host:${room.id}`);
 
   socket.emit("join_result", { status: "admitted" });
   socket.emit("message_history", await getMessageHistory(room.id));
   socket.emit("hand_state", getRaisedHands(room.id));
   io.to(`room:${room.id}`).emit("presence", await getPresence(room.id));
 
-  // A host connecting after guests already requested entry — e.g. the host's
-  // tab reloaded — needs those pending requests replayed, not lost.
-  if (isHost) {
+  // A host or co-host connecting after guests already requested entry — e.g.
+  // a tab reload, or a reconnect after being granted co-host — needs those
+  // pending requests replayed, not lost.
+  if (isHost || socket.data.isCohost) {
     for (const [userId, info] of pendingLobbyRequests.get(room.id) ?? []) {
       socket.emit("lobby_request", { userId, displayName: info.displayName });
     }
@@ -205,6 +247,10 @@ async function handleJoinRoom(io, socket, payload) {
   if (room.status === "cancelled") return socket.emit("join_result", { status: "cancelled" });
 
   const isHost = room.host_id === socket.data.userId;
+  if (!isHost && (await wasRemoved(roomId, socket.data.userId))) {
+    return socket.emit("join_result", { status: "removed" });
+  }
+
   const alreadyIn = !isHost && (await hasEverParticipated(roomId, socket.data.userId));
   const invited = !isHost && !alreadyIn && (await isInvited(roomId, socket.data.userId));
   const bypassLobby = isHost || alreadyIn || invited || !room.require_admission;
@@ -268,6 +314,7 @@ async function handleMessage(io, socket, payload, kind) {
 
   const text = (payload?.text ?? "").trim().slice(0, MAX_MESSAGE_LENGTH);
   if (!text) return;
+  const lang = ALLOWED_MESSAGE_LANGS.has(payload?.lang) ? payload.lang : "en";
 
   const { rows } = await pool.query(
     `INSERT INTO messages (room_id, user_id, kind, text) VALUES ($1, $2, $3, $4)
@@ -280,9 +327,23 @@ async function handleMessage(io, socket, payload, kind) {
     userId: socket.data.userId,
     displayName: socket.data.displayName,
     text,
-    lang: payload?.lang ?? "en",
+    lang,
     at: rows[0].created_at,
   });
+}
+
+// LiveKit reported this socket's media as Connected — flip them from
+// "Joining…" to fully present for everyone else in the room. Sent once per
+// connection, after admission; being in `room:<roomId>` at all already means
+// they were admitted, so no separate admission check is needed here.
+async function handleMediaJoined(io, socket) {
+  const roomId = socket.data.roomId;
+  if (!roomId) return;
+
+  if (!mediaJoinedByRoom.has(roomId)) mediaJoinedByRoom.set(roomId, new Set());
+  mediaJoinedByRoom.get(roomId).add(socket.data.userId);
+
+  io.to(`room:${roomId}`).emit("presence", await getPresence(roomId));
 }
 
 function handleHand(io, socket, raised) {
@@ -321,6 +382,7 @@ async function handleDisconnect(io, socket) {
     return; // another tab for the same person is still connected
   }
   activeConnections.delete(key);
+  mediaJoinedByRoom.get(roomId)?.delete(socket.data.userId);
 
   await closeParticipant(roomId, socket.data.userId);
 
@@ -364,6 +426,7 @@ async function handleEndCall(io, socket) {
   }
   pendingLobbyRequests.delete(roomId);
   raisedHandsByRoom.delete(roomId);
+  mediaJoinedByRoom.delete(roomId);
 }
 
 // Host-only: toggles whether new guests wait in the lobby or are auto-admitted.
@@ -415,7 +478,10 @@ async function handleMuteParticipant(io, socket, payload) {
       await roomService.mutePublishedTrack(room.livekit_room, participant.identity, micTrack.sid, true).catch(() => {});
     }
   }
-  io.to(`room:${socket.data.roomId}`).emit("participant_muted", { userId: targetUserId });
+  io.to(`room:${socket.data.roomId}`).emit("participant_muted", {
+    userId: targetUserId,
+    actorName: socket.data.displayName,
+  });
 }
 
 // Host/co-host: removes someone from the call entirely (every tab they have
@@ -429,6 +495,14 @@ async function handleRemoveParticipant(io, socket, payload) {
   const room = await getRoom(roomId);
   if (!room || targetUserId === room.host_id) return; // a co-host can't remove the real host
 
+  // Mark the removal and close the connection count synchronously here,
+  // rather than relying on the disconnect handler's race-prone cleanup —
+  // this also makes sure a removed person is refused a media token even if
+  // they try again before their socket actually disconnects.
+  await markRemoved(roomId, targetUserId);
+  activeConnections.delete(connectionKey(roomId, targetUserId));
+  mediaJoinedByRoom.get(roomId)?.delete(targetUserId);
+
   for (const identity of await livekitIdentitiesFor(room.livekit_room, targetUserId)) {
     await roomService.removeParticipant(room.livekit_room, identity).catch(() => {});
   }
@@ -438,6 +512,7 @@ async function handleRemoveParticipant(io, socket, payload) {
     target.emit("removed_from_call");
     target.disconnect(true);
   }
+  io.to(`room:${roomId}`).emit("presence", await getPresence(roomId));
 }
 
 // Host/co-host: clears every raised hand in the call at once.
@@ -465,6 +540,14 @@ async function handleSetCohost(io, socket, payload, grant) {
   for (const target of targets) {
     target.data.isCohost = grant;
     target.emit("role_changed", { isCohost: grant });
+    if (grant) {
+      target.join(`host:${roomId}`);
+      for (const [userId, info] of pendingLobbyRequests.get(roomId) ?? []) {
+        target.emit("lobby_request", { userId, displayName: info.displayName });
+      }
+    } else {
+      target.leave(`host:${roomId}`);
+    }
   }
   io.to(`room:${roomId}`).emit("presence", await getPresence(roomId));
 }
@@ -474,7 +557,7 @@ async function handleSetCohost(io, socket, payload, grant) {
 function handleReaction(io, socket, payload) {
   const roomId = socket.data.roomId;
   if (!roomId) return;
-  const emoji = typeof payload?.emoji === "string" ? payload.emoji.slice(0, 8) : null;
+  const emoji = ALLOWED_REACTION_EMOJIS.has(payload?.emoji) ? payload.emoji : null;
   if (!emoji) return;
   io.to(`room:${roomId}`).emit("reaction", { userId: socket.data.userId, displayName: socket.data.displayName, emoji });
 }
@@ -486,7 +569,11 @@ export function registerSockets(io) {
     try {
       const decoded = await verifyJwt(token);
       socket.data.userId = decoded.sub;
-      socket.data.displayName = decoded.displayName;
+      // decoded.displayName comes from the login token, which goes stale
+      // the moment someone renames themselves in Account — the current
+      // name is what chat, raised hands, lobby requests, etc. should show.
+      const { rows } = await pool.query("SELECT display_name FROM users WHERE id = $1", [decoded.sub]);
+      socket.data.displayName = rows[0]?.display_name ?? decoded.displayName;
       next();
     } catch {
       next(new Error("invalid or expired token"));
@@ -500,6 +587,7 @@ export function registerSockets(io) {
     socket.join(`user:${socket.data.userId}`);
 
     socket.on("join_room", safe((payload) => handleJoinRoom(io, socket, payload)));
+    socket.on("media_joined", safe(() => handleMediaJoined(io, socket)));
     socket.on("admit", safe((payload) => handleAdmitOrDeny(io, socket, payload, true)));
     socket.on("deny", safe((payload) => handleAdmitOrDeny(io, socket, payload, false)));
     socket.on("chat_message", safe((payload) => handleMessage(io, socket, payload, "chat")));

@@ -30,8 +30,10 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ../api/src/db/schema.sql:/docker-entrypoint-initdb.d/schema.sql
     restart: unless-stopped
+    # Schema isn't seeded here — the API applies api/src/db/migrations/ itself
+    # on every boot (see api/src/db/migrate.js), so this is the one place the
+    # schema is defined.
 
 volumes:
   pgdata:

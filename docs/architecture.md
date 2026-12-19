@@ -141,13 +141,17 @@ Four flows make up the app. Captions are the hard one: final text within
 | Table | Main columns | Notes |
 |---|---|---|
 | `users` | id, email, password_hash, display_name, spoken_language, caption_settings (jsonb) | Caption size/contrast follow the user between calls |
-| `rooms` | id, host_id, title, livekit_room, status, created_at, ended_at | status: waiting / live / ended |
-| `room_participants` | room_id, user_id, role, spoken_language, joined_at, left_at | role: host / guest |
+| `rooms` | id, host_id, title, livekit_room, status, scheduled_for, require_admission, created_at, ended_at | status: waiting / live / ended / cancelled |
+| `room_participants` | room_id, user_id, role, spoken_language, joined_at, left_at | role: host / cohost / guest |
+| `room_invites` | room_id, user_id, invited_by, created_at | Pre-authorized to skip the lobby; not the same as having joined |
 | `caption_segments` | id, room_id, speaker_id, segment_id, text, lang, start_ms, end_ms, engine | Final captions only; `engine` records which STT engine made it |
 | `messages` | id, room_id, user_id, kind, text, created_at | kind: chat / typed_speech |
 | `summaries` | room_id, summary, action_items (jsonb), model, created_at | One per call |
 
-See [`api/src/db/schema.sql`](../api/src/db/schema.sql) for the actual DDL.
+`users` also carries `is_guest` and `password_changed_at` (a password
+change/reset invalidates every token issued before it). See
+[`api/src/db/migrations/`](../api/src/db/migrations/) for the actual DDL —
+each numbered file is applied once, in order, automatically on API startup.
 
 ## REST API (all under `/api`)
 
@@ -171,13 +175,23 @@ accepted.
 | Event | Direction | Data |
 |---|---|---|
 | `join_room` | browser → server | `{ roomId }` |
-| `presence` | server → browsers | Who's in the call, muted, or hand raised |
-| `lobby_request`, `admit`, `deny` | both | Host lets people in from the lobby |
-| `caption` | server → browsers | `{ speakerId, segmentId, text, isFinal, lang }` |
-| `chat_message` | both | `{ text }` out; `{ id, userId, text, at }` back |
-| `typed_speech` | both | `{ text, lang }` |
-| `raise_hand`, `lower_hand` | both | `{ userId }` |
-| `set_language` | browser → server | `{ lang }`, passed to captions service via Redis |
+| `join_result` | server → browser | `{ status }`: admitted / waiting / denied / removed / not_found / cancelled / ended |
+| `presence` | server → browsers | Who's in the call; each entry's `mediaJoined` is false until `media_joined` fires (still on the preview screen) |
+| `media_joined` | browser → server | No payload — sent once LiveKit reports the connection as Connected |
+| `lobby_request`, `lobby_request_cancelled` | server → host | A guest is waiting, or left before being let in |
+| `admit`, `deny` | host/cohost → server | `{ userId }` — on reconnect, a still-waiting guest gets its `lobby_request` replayed |
+| `set_admission_mode` / `admission_mode` | host → server / server → browsers | `{ requireAdmission }` — toggles the lobby for a live call |
+| `make_cohost`, `revoke_cohost` | host → server | `{ userId }` — a co-host can admit, mute, remove, lower hands and toggle admission, but not end the call |
+| `mute_participant` / `participant_muted` | host/cohost → server / server → browsers | `{ userId }` out; `{ userId, actorName }` back |
+| `remove_participant` / `removed_from_call` | host/cohost → server / server → target | `{ userId }` — closes every tab that person has open in the call |
+| `reaction` | both | `{ emoji }`, one of 👍 ❤️ 😂 😮 👏 🎉 — anything else is dropped |
+| `caption` | server → browsers | `{ speakerId, segmentId, text, isFinal, lang }` (planned — captions pipeline not built yet) |
+| `chat_message` | both | `{ text, lang }` out; `{ id, userId, displayName, text, lang, at }` back — `lang` is `en` or `hi`, anything else defaults to `en` |
+| `typed_speech` | both | Same shape as `chat_message` |
+| `raise_hand`, `lower_hand`, `lower_all_hands` | both | `lower_all_hands` is host/cohost only, clears every hand at once |
+| `set_language` | browser → server | `{ lang }`, passed to captions service via Redis (planned — stubbed today) |
+| `end_call` / `call_ended` | host → server / server → room+lobby | Ends the call for everyone; also sent by the LiveKit webhook if everyone leaves without the host pressing it |
+| `invited` | server → the invited user, from `POST /api/rooms` | Not a call-room event — reaches whichever of that user's own sockets happen to be connected, so a scheduled invite shows up without a page reload |
 
 ## Build plan
 

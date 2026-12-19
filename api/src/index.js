@@ -6,7 +6,7 @@ import "express-async-errors";
 import http from "node:http";
 import express from "express";
 import cors from "cors";
-import { rateLimit } from "express-rate-limit";
+import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { Server } from "socket.io";
 import { createAdapter } from "@socket.io/redis-adapter";
 
@@ -19,6 +19,7 @@ import { usersRouter } from "./routes/users.js";
 import { webhooksRouter } from "./routes/webhooks.js";
 import { registerSockets, subscribeToCaptions } from "./sockets/index.js";
 import { setIo } from "./io.js";
+import { cleanupOldGuestAccounts } from "./jobs/cleanupGuests.js";
 
 const REQUIRED_ENV = [
   "JWT_SECRET",
@@ -36,26 +37,69 @@ if (missing.length > 0) {
 
 const app = express();
 app.use(cors({ origin: process.env.CORS_ORIGIN ?? "http://localhost:5173" }));
+
+// Mounted ahead of express.json(): LiveKit signs the raw request body, and
+// the webhook route parses it itself (see routes/webhooks.js) — by the time
+// a route after express.json() saw it, the raw bytes needed for that check
+// would already be gone.
+app.use("/api/webhooks", webhooksRouter);
+
 app.use(express.json());
 
 app.get("/health", (_req, res) => res.json({ ok: true }));
 
-const authLimiter = rateLimit({
+// One blanket limit covered log-in, sign-up, guest joins, password reset and
+// even log-out — 30 people joining the same call as guests on one Wi-Fi (one
+// shared IP) would lock each other out. Split per the actual abuse each
+// endpoint invites; log-out gets no limit at all.
+const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 20,
+  limit: 10,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: "too many attempts, try again later" },
+  // Per IP *and* per email, so a password-guessing script can't lock out
+  // every other account on the same network, and a mistyped password can't
+  // lock the account out for everyone else on that network either.
+  keyGenerator: (req) => `${ipKeyGenerator(req.ip)}:${(req.body?.email ?? "").trim().toLowerCase()}`,
+  message: { error: "rate_limited_15m" },
 });
 
-app.use("/api/auth", authLimiter, authRouter);
+const signupLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "rate_limited_1h" },
+});
+
+const guestLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "rate_limited_15m" },
+});
+
+const passwordResetLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "rate_limited_1h" },
+});
+
+app.use("/api/auth/login", loginLimiter);
+app.use("/api/auth/register", signupLimiter);
+app.use("/api/auth/guest", guestLimiter);
+app.use("/api/auth/forgot-password", passwordResetLimiter);
+app.use("/api/auth/reset-password", passwordResetLimiter);
+app.use("/api/auth", authRouter);
 app.use("/api/account", accountRouter);
 app.use("/api/rooms", roomsRouter);
 app.use("/api/users", usersRouter);
-app.use("/api/webhooks", webhooksRouter);
 
 app.use((req, res) => {
-  res.status(404).json({ error: "not found" });
+  res.status(404).json({ error: "not_found" });
 });
 
 // Final error handler — anything thrown or rejected in a route (including a
@@ -64,7 +108,7 @@ app.use((req, res) => {
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   console.error(err);
-  res.status(500).json({ error: "something went wrong" });
+  res.status(500).json({ error: "server_error" });
 });
 
 const server = http.createServer(app);
@@ -82,6 +126,12 @@ const port = process.env.PORT ?? 4000;
 runMigrations()
   .then(() => {
     server.listen(port, () => console.log(`api listening on :${port}`));
+
+    const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+    cleanupOldGuestAccounts().catch((err) => console.error("[cleanupGuests] failed:", err));
+    setInterval(() => {
+      cleanupOldGuestAccounts().catch((err) => console.error("[cleanupGuests] failed:", err));
+    }, ONE_DAY_MS);
   })
   .catch((err) => {
     console.error("failed to run migrations:", err);

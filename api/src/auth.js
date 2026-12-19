@@ -3,6 +3,7 @@ import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 
 import { pubClient } from "./redis.js";
+import { pool } from "./db/pool.js";
 
 const JWT_SECRET = process.env.JWT_SECRET;
 const TOKEN_TTL = "24h";
@@ -17,7 +18,16 @@ export function comparePassword(password, hash) {
 
 export function signToken(user) {
   return jwt.sign(
-    { sub: user.id, email: user.email, displayName: user.display_name, isGuest: !!user.is_guest },
+    {
+      sub: user.id,
+      email: user.email,
+      displayName: user.display_name,
+      isGuest: !!user.is_guest,
+      // JWT's standard `iat` claim only has 1-second resolution, too coarse
+      // to tell a token issued right after a password change from the
+      // change itself. This claim carries millisecond precision instead.
+      issuedAtMs: Date.now(),
+    },
     JWT_SECRET,
     { expiresIn: TOKEN_TTL, jwtid: crypto.randomUUID() }
   );
@@ -59,19 +69,27 @@ export async function verifyJwt(token) {
   const blacklisted = await pubClient.exists(`bl:${decoded.jti}`);
   if (blacklisted) throw new Error("token revoked");
 
+  // A password change/reset bumps password_changed_at, which silently
+  // invalidates every token issued before it — no need to track each one.
+  const { rows } = await pool.query("SELECT password_changed_at FROM users WHERE id = $1", [decoded.sub]);
+  const changedAt = rows[0]?.password_changed_at;
+  if (changedAt && (decoded.issuedAtMs ?? decoded.iat * 1000) < new Date(changedAt).getTime()) {
+    throw new Error("token issued before password change");
+  }
+
   return decoded;
 }
 
 export async function requireAuth(req, res, next) {
   const header = req.headers.authorization ?? "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : null;
-  if (!token) return res.status(401).json({ error: "missing token" });
+  if (!token) return res.status(401).json({ error: "missing_token" });
 
   let decoded;
   try {
     decoded = await verifyJwt(token);
   } catch {
-    return res.status(401).json({ error: "invalid or expired token" });
+    return res.status(401).json({ error: "invalid_token" });
   }
 
   req.auth = decoded;

@@ -8,6 +8,9 @@ const styles = {
   ended:
     "bg-ink-100 text-ink-600 ring-1 ring-inset ring-ink-200 " +
     "dark:bg-ink-800 dark:text-ink-300 dark:ring-ink-700",
+  cancelled:
+    "bg-ink-100 text-ink-600 ring-1 ring-inset ring-ink-200 " +
+    "dark:bg-ink-800 dark:text-ink-300 dark:ring-ink-700",
   neutral:
     "bg-brand-50 text-brand-700 ring-1 ring-inset ring-brand-200 " +
     "dark:bg-brand-500/10 dark:text-brand-300 dark:ring-brand-500/30",

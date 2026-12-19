@@ -13,21 +13,29 @@ import {
 } from "../auth.js";
 import { sendMail } from "../mailer.js";
 
+const SPOKEN_LANGUAGES = ["en", "hi"];
+
 export const authRouter = Router();
 
 authRouter.post("/register", async (req, res) => {
   const { password, displayName, spokenLanguage } = req.body ?? {};
   const email = (req.body?.email ?? "").trim().toLowerCase();
   if (!email || !password || !displayName) {
-    return res.status(400).json({ error: "email, password and displayName are required" });
+    return res.status(400).json({ error: "register_fields_required" });
   }
   if (password.length < 8) {
-    return res.status(400).json({ error: "password must be at least 8 characters" });
+    return res.status(400).json({ error: "password_too_short" });
+  }
+  if (displayName.trim().length > 80) {
+    return res.status(400).json({ error: "name_too_long" });
+  }
+  if (spokenLanguage != null && !SPOKEN_LANGUAGES.includes(spokenLanguage)) {
+    return res.status(400).json({ error: "invalid_language" });
   }
 
   const existing = await pool.query("SELECT 1 FROM users WHERE email = $1", [email]);
   if (existing.rowCount > 0) {
-    return res.status(409).json({ error: "email already registered" });
+    return res.status(409).json({ error: "email_taken" });
   }
 
   const passwordHash = await hashPassword(password);
@@ -45,7 +53,7 @@ authRouter.post("/login", async (req, res) => {
   const { password } = req.body ?? {};
   const email = (req.body?.email ?? "").trim().toLowerCase();
   if (!email || !password) {
-    return res.status(400).json({ error: "email and password are required" });
+    return res.status(400).json({ error: "login_fields_required" });
   }
 
   const { rows } = await pool.query(
@@ -54,7 +62,7 @@ authRouter.post("/login", async (req, res) => {
   );
   const user = rows[0];
   if (!user || !(await comparePassword(password, user.password_hash))) {
-    return res.status(401).json({ error: "invalid email or password" });
+    return res.status(401).json({ error: "invalid_credentials" });
   }
 
   delete user.password_hash;
@@ -72,7 +80,7 @@ authRouter.post("/logout", requireAuth, async (req, res) => {
 // invites, room_participants — keeps working unchanged for guests too.
 authRouter.post("/guest", async (req, res) => {
   const displayName = (req.body?.displayName ?? "").trim().slice(0, 80);
-  if (!displayName) return res.status(400).json({ error: "displayName is required" });
+  if (!displayName) return res.status(400).json({ error: "name_required" });
 
   const email = `guest-${crypto.randomUUID()}@guest.speaksetu.local`;
   const passwordHash = await hashPassword(crypto.randomUUID()); // unusable, guests never log back in by password
@@ -113,22 +121,22 @@ authRouter.post("/forgot-password", async (req, res) => {
 // POST /api/auth/reset-password -> { token, password } => sets the new password.
 authRouter.post("/reset-password", async (req, res) => {
   const { token, password } = req.body ?? {};
-  if (!token || !password) return res.status(400).json({ error: "token and password are required" });
-  if (password.length < 8) return res.status(400).json({ error: "password must be at least 8 characters" });
+  if (!token || !password) return res.status(400).json({ error: "reset_fields_required" });
+  if (password.length < 8) return res.status(400).json({ error: "password_too_short" });
 
   let decoded;
   try {
     decoded = await verifyResetToken(token);
   } catch {
-    return res.status(400).json({ error: "this reset link is invalid or has expired" });
+    return res.status(400).json({ error: "reset_link_invalid" });
   }
 
   const passwordHash = await hashPassword(password);
-  const { rowCount } = await pool.query("UPDATE users SET password_hash = $1 WHERE id = $2", [
-    passwordHash,
-    decoded.sub,
-  ]);
-  if (rowCount === 0) return res.status(400).json({ error: "this reset link is invalid or has expired" });
+  const { rowCount } = await pool.query(
+    "UPDATE users SET password_hash = $1, password_changed_at = $2 WHERE id = $3",
+    [passwordHash, new Date(), decoded.sub]
+  );
+  if (rowCount === 0) return res.status(400).json({ error: "reset_link_invalid" });
 
   await blacklistToken(decoded); // the link is single-use
   res.json({ message: "Password updated. You can log in now." });

@@ -25,7 +25,7 @@ export default function Select({ label, className = "", children, ...props }) {
           {children}
         </select>
         <ChevronDown
-          className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-400"
+          className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-600 dark:text-ink-400"
           aria-hidden="true"
         />
       </div>

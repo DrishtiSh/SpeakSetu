@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Video, Loader2, XCircle, AlertTriangle, CalendarX, User } from "lucide-react";
+import { usePreviewTracks } from "@livekit/components-react";
+import { Track } from "livekit-client";
+import { Video, VideoOff, Mic, MicOff, Loader2, XCircle, AlertTriangle, CalendarX, User } from "lucide-react";
 import { connectSocket } from "../lib/socket.js";
 import { getToken, joinAsGuest } from "../lib/auth.js";
 import { apiFetch } from "../lib/api.js";
 import { formatWithZone } from "../lib/datetime.js";
 import { usePageTitle } from "../lib/usePageTitle.js";
+import { loadPreflight, savePreflight } from "../lib/preflight.js";
 import Button from "../components/ui/Button.jsx";
 import Input from "../components/ui/Input.jsx";
+import Select from "../components/ui/Select.jsx";
 import Card from "../components/ui/Card.jsx";
 import Logo from "../components/Logo.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
@@ -15,13 +19,18 @@ import ThemeToggle from "../components/ThemeToggle.jsx";
 export default function Lobby() {
   const { roomId } = useParams();
   const navigate = useNavigate();
-  // "need_auth" | "connecting" | "waiting" | "denied" | "not_found" | "ended" | "cancelled" | "error"
+  // "need_auth" | "connecting" | "waiting" | "denied" | "removed" | "not_found" | "ended" | "cancelled" | "error"
   const [status, setStatus] = useState(getToken() ? "connecting" : "need_auth");
   const [room, setRoom] = useState(null);
   const socketRef = useRef(null);
   usePageTitle("Lobby");
 
   function connectAndJoin() {
+    // Close whatever socket is already open first — otherwise each retry or
+    // guest sign-in opens a new connection the server counts, without ever
+    // closing the one(s) before it.
+    socketRef.current?.disconnect();
+
     const token = getToken();
     if (!token) {
       setStatus("need_auth");
@@ -41,7 +50,7 @@ export default function Lobby() {
 
     socket.on("join_result", (result) => {
       if (result.status === "admitted") navigate(`/rooms/${roomId}/call`);
-      else setStatus(result.status); // "waiting" | "denied" | "not_found" | "ended" | "cancelled"
+      else setStatus(result.status); // "waiting" | "denied" | "removed" | "not_found" | "ended" | "cancelled"
     });
 
     socket.connect();
@@ -51,8 +60,8 @@ export default function Lobby() {
   }
 
   useEffect(() => {
-    const socket = connectAndJoin();
-    return () => socket?.disconnect();
+    connectAndJoin();
+    return () => socketRef.current?.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomId, navigate]);
 
@@ -62,7 +71,6 @@ export default function Lobby() {
   }
 
   function retry() {
-    socketRef.current?.disconnect();
     connectAndJoin();
   }
 
@@ -90,8 +98,19 @@ export default function Lobby() {
             <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400">
               <XCircle className="h-5 w-5" aria-hidden="true" />
             </span>
-            <p className="mt-4 font-medium text-ink-800 dark:text-white">The host didn't let you in</p>
-            <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">You can try again later.</p>
+            <p className="mt-4 font-medium text-ink-800 dark:text-white">The host declined your request</p>
+            <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">You can ask to join again later.</p>
+            <Button variant="secondary" className="mt-6 w-full" onClick={leave}>
+              Back home
+            </Button>
+          </>
+        ) : status === "removed" ? (
+          <>
+            <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400">
+              <XCircle className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <p className="mt-4 font-medium text-ink-800 dark:text-white">You were removed from this call</p>
+            <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">The host removed you from this call.</p>
             <Button variant="secondary" className="mt-6 w-full" onClick={leave}>
               Back home
             </Button>
@@ -101,8 +120,8 @@ export default function Lobby() {
             <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400">
               <AlertTriangle className="h-5 w-5" aria-hidden="true" />
             </span>
-            <p className="mt-4 font-medium text-ink-800 dark:text-white">This call doesn't exist</p>
-            <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">Check the link and try again.</p>
+            <p className="mt-4 font-medium text-ink-800 dark:text-white">We couldn't find this call</p>
+            <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">Check the link, or ask the host for a new one.</p>
             <Button variant="secondary" className="mt-6 w-full" onClick={leave}>
               Back home
             </Button>
@@ -147,9 +166,7 @@ export default function Lobby() {
           </>
         ) : (
           <>
-            <div className="mx-auto flex aspect-video w-full items-center justify-center rounded-xl bg-ink-900">
-              <Video className="h-8 w-8 text-ink-600" aria-hidden="true" />
-            </div>
+            <DevicePreview />
 
             {room?.title && <p className="mt-4 truncate font-medium text-ink-800 dark:text-white">{room.title}</p>}
             {startsAt && <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">Starts at {startsAt}</p>}
@@ -224,5 +241,140 @@ function GuestEntry({ onJoined, onUseAccount }) {
         Have a SpeakSetu account? Log in instead
       </button>
     </>
+  );
+}
+
+// A real camera/mic preview shown while waiting for the host, so a guest
+// isn't flying blind — and isn't shown to the host as "in the call" before
+// they've actually seen themselves and checked their mic works. Choices are
+// saved to sessionStorage and read back on the call page, so there's no
+// second device-setup screen after admission.
+function DevicePreview() {
+  const stored = useRef(loadPreflight()).current;
+  const [videoEnabled, setVideoEnabled] = useState(stored?.videoEnabled ?? true);
+  const [audioEnabled, setAudioEnabled] = useState(stored?.audioEnabled ?? true);
+  const [videoDeviceId, setVideoDeviceId] = useState(stored?.videoDeviceId ?? "");
+  const [audioDeviceId, setAudioDeviceId] = useState(stored?.audioDeviceId ?? "");
+  const [videoDevices, setVideoDevices] = useState([]);
+  const [audioDevices, setAudioDevices] = useState([]);
+  const [deviceError, setDeviceError] = useState(null);
+  const videoElRef = useRef(null);
+
+  // usePreviewTracks' effect depends on this callback's identity, so it must
+  // be stable — an inline arrow function here would re-create the tracks
+  // (and re-request the camera/mic) on every single render.
+  const onDeviceError = useCallback((err) => setDeviceError(err.message), []);
+
+  // Each kind gets its own usePreviewTracks call, so toggling the mic never
+  // tears down and recreates the camera track (and vice versa).
+  const videoTracks = usePreviewTracks(
+    { video: videoEnabled ? { deviceId: videoDeviceId || undefined } : false, audio: false },
+    onDeviceError
+  );
+  const audioTracks = usePreviewTracks(
+    { audio: audioEnabled ? { deviceId: audioDeviceId || undefined } : false, video: false },
+    onDeviceError
+  );
+
+  const videoTrack = videoTracks?.find((t) => t.kind === Track.Kind.Video);
+
+  useEffect(() => {
+    if (videoTrack && videoElRef.current) {
+      videoTrack.attach(videoElRef.current);
+      return () => videoTrack.detach();
+    }
+    return undefined;
+  }, [videoTrack]);
+
+  // Device labels are blank until permission has been granted once, so
+  // refresh the list once a track successfully opens.
+  useEffect(() => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    navigator.mediaDevices.enumerateDevices().then((devices) => {
+      setVideoDevices(devices.filter((d) => d.kind === "videoinput"));
+      setAudioDevices(devices.filter((d) => d.kind === "audioinput"));
+    });
+  }, [videoTracks, audioTracks]);
+
+  useEffect(() => {
+    savePreflight({ videoEnabled, audioEnabled, videoDeviceId, audioDeviceId });
+  }, [videoEnabled, audioEnabled, videoDeviceId, audioDeviceId]);
+
+  return (
+    <div>
+      <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-ink-900">
+        {videoEnabled && videoTrack ? (
+          <video
+            ref={videoElRef}
+            autoPlay
+            muted
+            playsInline
+            className="h-full w-full object-cover [transform:scaleX(-1)]"
+          />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center">
+            <VideoOff className="h-8 w-8 text-ink-500" aria-hidden="true" />
+          </div>
+        )}
+      </div>
+
+      <div className="mt-3 flex items-center justify-center gap-3">
+        <button
+          type="button"
+          onClick={() => setAudioEnabled((v) => !v)}
+          aria-pressed={audioEnabled}
+          aria-label={audioEnabled ? "Turn off microphone" : "Turn on microphone"}
+          className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+            audioEnabled
+              ? "bg-ink-100 text-ink-700 hover:bg-ink-200 dark:bg-ink-800 dark:text-ink-200 dark:hover:bg-ink-700"
+              : "bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-500/10 dark:text-rose-400"
+          }`}
+        >
+          {audioEnabled ? <Mic className="h-4 w-4" aria-hidden="true" /> : <MicOff className="h-4 w-4" aria-hidden="true" />}
+        </button>
+        <button
+          type="button"
+          onClick={() => setVideoEnabled((v) => !v)}
+          aria-pressed={videoEnabled}
+          aria-label={videoEnabled ? "Turn off camera" : "Turn on camera"}
+          className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+            videoEnabled
+              ? "bg-ink-100 text-ink-700 hover:bg-ink-200 dark:bg-ink-800 dark:text-ink-200 dark:hover:bg-ink-700"
+              : "bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-500/10 dark:text-rose-400"
+          }`}
+        >
+          {videoEnabled ? <Video className="h-4 w-4" aria-hidden="true" /> : <VideoOff className="h-4 w-4" aria-hidden="true" />}
+        </button>
+      </div>
+
+      {(audioDevices.length > 1 || videoDevices.length > 1) && (
+        <div className="mt-3 space-y-2 text-left">
+          {audioDevices.length > 1 && (
+            <Select aria-label="Microphone" value={audioDeviceId} onChange={(e) => setAudioDeviceId(e.target.value)}>
+              {audioDevices.map((d) => (
+                <option key={d.deviceId} value={d.deviceId}>
+                  {d.label || "Microphone"}
+                </option>
+              ))}
+            </Select>
+          )}
+          {videoDevices.length > 1 && (
+            <Select aria-label="Camera" value={videoDeviceId} onChange={(e) => setVideoDeviceId(e.target.value)}>
+              {videoDevices.map((d) => (
+                <option key={d.deviceId} value={d.deviceId}>
+                  {d.label || "Camera"}
+                </option>
+              ))}
+            </Select>
+          )}
+        </div>
+      )}
+
+      {deviceError && (
+        <p className="mt-2 text-xs text-rose-600 dark:text-rose-400">
+          Couldn't access your camera or microphone. Check your browser's permissions.
+        </p>
+      )}
+    </div>
   );
 }

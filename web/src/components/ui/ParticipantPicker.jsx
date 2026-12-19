@@ -63,10 +63,10 @@ export default function ParticipantPicker({ selected, onChange }) {
   return (
     <div>
       <label htmlFor={inputId} className="mb-1.5 block text-sm font-medium text-ink-700 dark:text-ink-300">
-        Invite people <span className="font-normal text-ink-400">(optional)</span>
+        Invite people <span className="font-normal text-ink-600 dark:text-ink-400">(optional)</span>
       </label>
       <div className="relative">
-        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-400" aria-hidden="true" />
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-600 dark:text-ink-400" aria-hidden="true" />
         <input
           id={inputId}
           role="combobox"
@@ -82,11 +82,11 @@ export default function ParticipantPicker({ selected, onChange }) {
           onFocus={() => setOpen(true)}
           onBlur={() => setTimeout(() => setOpen(false), 150)}
           onKeyDown={onKeyDown}
-          placeholder="Search by name, or paste an exact email"
+          placeholder="Name or exact email"
           className="w-full rounded-lg border border-ink-200 bg-white py-2.5 pl-10 pr-3 text-sm text-ink-900
-            placeholder:text-ink-500 transition-shadow
+            placeholder:text-ink-600 transition-shadow
             focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-100
-            dark:border-ink-700 dark:bg-ink-800 dark:text-white dark:placeholder:text-ink-500
+            dark:border-ink-700 dark:bg-ink-800 dark:text-white dark:placeholder:text-ink-300
             dark:focus:border-brand-500 dark:focus:ring-brand-900/40"
         />
         {open && results.length > 0 && (

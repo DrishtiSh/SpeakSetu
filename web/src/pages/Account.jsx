@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { ArrowLeft, Save, KeyRound, Eye, EyeOff, Lock } from "lucide-react";
 import { apiFetch } from "../lib/api.js";
-import { getToken, getUser } from "../lib/auth.js";
+import { getToken, getUser, setToken } from "../lib/auth.js";
 import { usePageTitle } from "../lib/usePageTitle.js";
 import Card from "../components/ui/Card.jsx";
 import Button from "../components/ui/Button.jsx";
@@ -45,8 +45,7 @@ export default function Account() {
         {user.is_guest ? (
           <Card className="p-6">
             <p className="text-sm text-ink-600 dark:text-ink-400">
-              You're signed in as a guest, so there's no account to manage. Register for a full account to save
-              your preferences.
+              You joined as a guest, so there's no account to manage. Create an account to save your settings.
             </p>
           </Card>
         ) : (
@@ -62,6 +61,7 @@ export default function Account() {
 
 function ProfileCard() {
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [spokenLanguage, setSpokenLanguage] = useState("en");
   const [captionLanguage, setCaptionLanguage] = useState("en");
@@ -70,7 +70,9 @@ function ProfileCard() {
   const [error, setError] = useState(null);
   const [saved, setSaved] = useState(false);
 
-  useEffect(() => {
+  function load() {
+    setLoading(true);
+    setLoadError(false);
     apiFetch("/api/account")
       .then((data) => {
         setDisplayName(data.display_name ?? "");
@@ -78,8 +80,13 @@ function ProfileCard() {
         setCaptionLanguage(data.caption_settings?.language ?? data.spoken_language ?? "en");
         setCaptionsEnabled(data.caption_settings?.enabled ?? true);
       })
-      .catch((err) => setError(err.message))
+      .catch(() => setLoadError(true))
       .finally(() => setLoading(false));
+  }
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function handleSubmit(e) {
@@ -115,7 +122,18 @@ function ProfileCard() {
   if (loading) {
     return (
       <Card className="p-6">
-        <p className="text-sm text-ink-500 dark:text-ink-400">Loading…</p>
+        <p className="text-sm text-ink-600 dark:text-ink-400">Loading…</p>
+      </Card>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <Card className="flex flex-col items-center gap-2 px-6 py-12 text-center">
+        <p className="font-medium text-ink-700 dark:text-ink-200">Couldn't load your settings</p>
+        <Button variant="secondary" size="sm" className="mt-2" onClick={load}>
+          Try again
+        </Button>
       </Card>
     );
   }
@@ -124,8 +142,8 @@ function ProfileCard() {
     <Card className="p-6">
       <h2 className="font-semibold text-ink-900 dark:text-white">Profile</h2>
       <form onSubmit={handleSubmit} className="mt-4 space-y-4">
-        <Input label="Display name" required value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
-        <Select label="Spoken language" value={spokenLanguage} onChange={(e) => setSpokenLanguage(e.target.value)}>
+        <Input label="Your name" required value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+        <Select label="Language you speak on calls" value={spokenLanguage} onChange={(e) => setSpokenLanguage(e.target.value)}>
           <option value="en">English</option>
           <option value="hi">Hindi</option>
         </Select>
@@ -153,7 +171,7 @@ function ProfileCard() {
         </label>
 
         {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
-        {saved && <p className="text-sm text-emerald-600 dark:text-emerald-400">Saved.</p>}
+        {saved && <p className="text-sm text-emerald-700 dark:text-emerald-400">Saved.</p>}
 
         <Button type="submit" loading={saving}>
           <Save className="h-4 w-4" aria-hidden="true" />
@@ -183,10 +201,11 @@ function PasswordCard() {
     }
     setSaving(true);
     try {
-      await apiFetch("/api/account/change-password", {
+      const data = await apiFetch("/api/account/change-password", {
         method: "POST",
         body: JSON.stringify({ currentPassword, newPassword }),
       });
+      if (data?.token) setToken(data.token);
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
@@ -204,7 +223,7 @@ function PasswordCard() {
       type="button"
       tabIndex={-1}
       onClick={() => setShowPassword((v) => !v)}
-      className="text-ink-400 hover:text-ink-600 dark:hover:text-ink-200"
+      className="text-ink-600 hover:text-ink-700 dark:text-ink-400 dark:hover:text-ink-200"
       aria-label={showPassword ? "Hide passwords" : "Show passwords"}
     >
       {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
@@ -247,7 +266,7 @@ function PasswordCard() {
         />
 
         {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
-        {saved && <p className="text-sm text-emerald-600 dark:text-emerald-400">Password changed.</p>}
+        {saved && <p className="text-sm text-emerald-700 dark:text-emerald-400">Password changed.</p>}
 
         <Button type="submit" loading={saving}>
           Change password

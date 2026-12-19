@@ -50,6 +50,13 @@ export function getToken() {
   return localStorage.getItem("token");
 }
 
+// Changing your password invalidates every token already issued for this
+// account, this browser's included — swap in the fresh one the endpoint
+// hands back so this session doesn't get logged out too.
+export function setToken(token) {
+  localStorage.setItem("token", token);
+}
+
 export function getUser() {
   const raw = localStorage.getItem("user");
   return raw ? JSON.parse(raw) : null;

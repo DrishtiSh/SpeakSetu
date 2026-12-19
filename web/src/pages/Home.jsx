@@ -19,6 +19,7 @@ import {
   Bell,
   Settings,
   KeyRound,
+  ChevronRight,
 } from "lucide-react";
 import { login, register, logout, getUser, getToken, forgotPassword, resetPassword } from "../lib/auth.js";
 import { apiFetch } from "../lib/api.js";
@@ -32,11 +33,20 @@ import Card from "../components/ui/Card.jsx";
 import Badge from "../components/ui/Badge.jsx";
 import CopyLinkButton from "../components/ui/CopyLinkButton.jsx";
 import ParticipantPicker from "../components/ui/ParticipantPicker.jsx";
+import Modal from "../components/ui/Modal.jsx";
 import Logo from "../components/Logo.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
 import Landing from "./Landing.jsx";
 import { extractRoomId } from "../lib/rooms.js";
 import { usePageTitle } from "../lib/usePageTitle.js";
+
+const ROOM_STATUS_LABELS = { waiting: "Not started", live: "Live", ended: "Ended", cancelled: "Cancelled" };
+
+function hostLabel(room) {
+  if (room.is_host) return "Hosted by you";
+  if (room.is_invited) return `Invited by ${room.host_display_name}`;
+  return `Hosted by ${room.host_display_name}`;
+}
 
 export default function Home() {
   const [user, setUser] = useState(getUser());
@@ -68,7 +78,7 @@ export default function Home() {
 
   const banner = (callEndedBanner || sessionExpiredBanner) && (
     <div className="flex items-center justify-between gap-3 bg-ink-900 px-6 py-2.5 text-sm text-white">
-      <span>{sessionExpiredBanner ? "Your session expired — log in again to continue." : "That call has ended."}</span>
+      <span>{sessionExpiredBanner ? "Your session expired — log in again to continue." : "The host ended the call."}</span>
       <button
         type="button"
         onClick={() => {
@@ -117,6 +127,7 @@ export default function Home() {
 
 function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
   const [form, setForm] = useState({ email: "", password: "", confirmPassword: "", displayName: "", spokenLanguage: "en" });
+  const [fieldErrors, setFieldErrors] = useState({});
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -126,10 +137,19 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
   async function handleSubmit(e) {
     e.preventDefault();
     setError(null);
-    if (mode === "register" && form.password !== form.confirmPassword) {
-      setError("Those passwords don't match.");
-      return;
+
+    const errors = {};
+    if (!form.email.trim()) errors.email = "Enter your email";
+    if (!form.password) errors.password = "Enter your password";
+    if (mode === "register") {
+      if (!form.displayName.trim()) errors.displayName = "Enter your name";
+      if (form.password && form.confirmPassword && form.password !== form.confirmPassword) {
+        errors.confirmPassword = "Those passwords don't match.";
+      }
     }
+    setFieldErrors(errors);
+    if (Object.keys(errors).length > 0) return;
+
     setLoading(true);
     try {
       const data = mode === "login" ? await login(form) : await register(form);
@@ -146,7 +166,7 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
       type="button"
       tabIndex={-1}
       onClick={() => setShowPassword((v) => !v)}
-      className="text-ink-400 hover:text-ink-600 dark:hover:text-ink-200"
+      className="text-ink-600 hover:text-ink-700 dark:text-ink-400 dark:hover:text-ink-200"
       aria-label={showPassword ? "Hide password" : "Show password"}
     >
       {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
@@ -170,7 +190,7 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
         <div className="relative space-y-3">
           <h1 className="font-display text-3xl font-bold leading-tight">Live captions for every call.</h1>
           <p className="text-brand-100">
-            Open-source video calls with live captions, typed-speech read-aloud, and a
+            Open-source video calls with live captions, typed messages read aloud, and a
             transcript when you're done — built for deaf and hard-of-hearing users first.
           </p>
         </div>
@@ -215,6 +235,17 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
             <ForgotPasswordForm onBack={() => setForgotOpen(false)} />
           ) : (
           <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
+            {mode === "register" && (
+              <Input
+                label="Your name"
+                required
+                icon={User}
+                placeholder="Shown to others on calls"
+                error={fieldErrors.displayName}
+                value={form.displayName}
+                onChange={(e) => setForm({ ...form, displayName: e.target.value })}
+              />
+            )}
             <Input
               label="Email"
               type="email"
@@ -222,25 +253,31 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
               required
               icon={Mail}
               placeholder="you@example.com"
+              error={fieldErrors.email}
               value={form.email}
               onChange={(e) => setForm({ ...form, email: e.target.value })}
             />
-            <Input
-              label="Password"
-              type={showPassword ? "text" : "password"}
-              autoComplete={mode === "login" ? "current-password" : "new-password"}
-              required
-              icon={Lock}
-              trailing={passwordToggle}
-              placeholder="••••••••"
-              value={form.password}
-              onChange={(e) => setForm({ ...form, password: e.target.value })}
-            />
+            <div>
+              <Input
+                label="Password"
+                type={showPassword ? "text" : "password"}
+                autoComplete={mode === "login" ? "current-password" : "new-password"}
+                required
+                icon={Lock}
+                trailing={passwordToggle}
+                error={fieldErrors.password}
+                value={form.password}
+                onChange={(e) => setForm({ ...form, password: e.target.value })}
+              />
+              {mode === "register" && !fieldErrors.password && (
+                <p className="mt-1.5 text-xs text-ink-600 dark:text-ink-400">At least 8 characters</p>
+              )}
+            </div>
             {mode === "login" && (
               <button
                 type="button"
                 onClick={() => setForgotOpen(true)}
-                className="-mt-2 block text-sm font-medium text-ink-500 hover:text-brand-700 dark:text-ink-400 dark:hover:text-brand-400"
+                className="-mt-2 block text-sm font-medium text-brand-600 hover:text-brand-700 dark:text-ink-400 dark:hover:text-brand-400"
               >
                 Forgot password?
               </button>
@@ -255,26 +292,21 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
                   required
                   icon={Lock}
                   trailing={passwordToggle}
-                  placeholder="••••••••"
+                  error={fieldErrors.confirmPassword}
                   value={form.confirmPassword}
                   onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })}
                 />
-                <Input
-                  label="Display name"
-                  required
-                  icon={User}
-                  placeholder="How others will see you"
-                  value={form.displayName}
-                  onChange={(e) => setForm({ ...form, displayName: e.target.value })}
-                />
-                <Select
-                  label="Spoken language"
-                  value={form.spokenLanguage}
-                  onChange={(e) => setForm({ ...form, spokenLanguage: e.target.value })}
-                >
-                  <option value="en">English</option>
-                  <option value="hi">Hindi</option>
-                </Select>
+                <div>
+                  <Select
+                    label="Language you speak on calls"
+                    value={form.spokenLanguage}
+                    onChange={(e) => setForm({ ...form, spokenLanguage: e.target.value })}
+                  >
+                    <option value="en">English</option>
+                    <option value="hi">Hindi</option>
+                  </Select>
+                  <p className="mt-1.5 text-xs text-ink-600 dark:text-ink-400">Used for your captions</p>
+                </div>
               </>
             )}
 
@@ -301,8 +333,8 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
             >
               {mode === "login" ? (
                 <>
-                  Need an account?{" "}
-                  <span className="font-medium text-brand-600 dark:text-brand-400">Register</span>
+                  New here?{" "}
+                  <span className="font-medium text-brand-600 dark:text-brand-400">Create an account</span>
                 </>
               ) : (
                 <>
@@ -407,7 +439,7 @@ function ResetPasswordScreen({ token, onDone }) {
       type="button"
       tabIndex={-1}
       onClick={() => setShowPassword((v) => !v)}
-      className="text-ink-400 hover:text-ink-600 dark:hover:text-ink-200"
+      className="text-ink-600 hover:text-ink-700 dark:text-ink-400 dark:hover:text-ink-200"
       aria-label={showPassword ? "Hide password" : "Show password"}
     >
       {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
@@ -473,7 +505,12 @@ function Dashboard({ user, onLogout }) {
   usePageTitle("Dashboard");
 
   function refreshRooms() {
-    apiFetch("/api/rooms").then(setRooms).catch((err) => setError(err.message));
+    apiFetch("/api/rooms")
+      .then((data) => {
+        setRooms(data);
+        setError(null);
+      })
+      .catch((err) => setError(err.message));
   }
 
   useEffect(refreshRooms, []);
@@ -521,11 +558,11 @@ function Dashboard({ user, onLogout }) {
   return (
     <main className="min-h-screen bg-ink-50 dark:bg-ink-950">
       <header className="border-b border-ink-100 bg-white dark:border-ink-800 dark:bg-ink-900">
-        <div className="mx-auto flex max-w-4xl items-center justify-between px-6 py-4">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
           <Logo hindi />
           <div className="flex items-center gap-2">
             <span className="hidden text-sm text-ink-600 dark:text-ink-400 sm:inline">
-              Signed in as <span className="font-medium text-ink-800 dark:text-ink-200">{user.display_name}</span>
+              Logged in as <span className="font-medium text-ink-800 dark:text-ink-200">{user.display_name}</span>
             </span>
             {!user.is_guest && (
               <Button variant="ghost" size="sm" href="/account">
@@ -544,7 +581,7 @@ function Dashboard({ user, onLogout }) {
 
       {inviteToast && (
         <div className="mx-auto mt-4 flex max-w-6xl items-center gap-2 px-6">
-          <p className="flex flex-1 items-center gap-2 rounded-lg bg-brand-50 px-3 py-2 text-sm text-brand-700 dark:bg-brand-500/10 dark:text-brand-300">
+          <p role="status" className="flex flex-1 items-center gap-2 rounded-lg bg-brand-50 px-3 py-2 text-sm text-brand-700 dark:bg-brand-500/10 dark:text-brand-300">
             <Bell className="h-4 w-4 shrink-0" aria-hidden="true" />
             {inviteToast}
           </p>
@@ -557,7 +594,7 @@ function Dashboard({ user, onLogout }) {
 
       <div className="mx-auto grid max-w-6xl gap-8 px-6 py-10 lg:grid-cols-3">
         <div className="space-y-8 lg:col-span-2">
-          <div className="grid gap-6 sm:grid-cols-2">
+          <div className="grid items-start gap-6 sm:grid-cols-2">
             <StartCallCard onCreated={refreshRooms} />
 
             <Card className="p-6">
@@ -591,9 +628,14 @@ function Dashboard({ user, onLogout }) {
               Your calls
             </h2>
 
-            {error && <p className="mb-3 text-sm text-rose-600 dark:text-rose-400">{error}</p>}
-
-            {rooms.length === 0 ? (
+            {error ? (
+              <Card className="flex flex-col items-center gap-2 px-6 py-12 text-center">
+                <p className="font-medium text-ink-700 dark:text-ink-200">Couldn't load your calls</p>
+                <Button variant="secondary" size="sm" className="mt-2" onClick={refreshRooms}>
+                  Try again
+                </Button>
+              </Card>
+            ) : rooms.length === 0 ? (
               <Card className="flex flex-col items-center gap-2 px-6 py-12 text-center">
                 <span className="flex h-11 w-11 items-center justify-center rounded-full bg-brand-50 text-brand-600 dark:bg-brand-500/10 dark:text-brand-300">
                   <Video className="h-5 w-5" aria-hidden="true" />
@@ -602,57 +644,43 @@ function Dashboard({ user, onLogout }) {
                 <p className="text-sm text-ink-600 dark:text-ink-400">Create your first call above to get started.</p>
               </Card>
             ) : (
-              <Card className="divide-y divide-ink-100 overflow-hidden dark:divide-ink-800">
-                {rooms.map((room) => (
-                  <div
-                    key={room.id}
-                    className="flex items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-ink-50 dark:hover:bg-ink-800"
-                  >
-                    <Link to={`/rooms/${room.id}/lobby`} className="flex min-w-0 flex-1 items-center gap-3">
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-ink-100 text-ink-600 dark:bg-ink-800 dark:text-ink-400">
-                        <Video className="h-4 w-4" aria-hidden="true" />
-                      </span>
-                      <div className="min-w-0">
-                        <span className="block truncate font-medium text-ink-800 dark:text-ink-100">{room.title}</span>
-                        <span className="block text-xs text-ink-600 dark:text-ink-400">
-                          {room.is_host ? "Hosted by you" : `Invited by ${room.host_display_name}`}
-                          {room.scheduled_for && ` · ${formatWithZone(room.scheduled_for)}`}
-                        </span>
-                      </div>
-                    </Link>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Badge status={room.status}>{room.status}</Badge>
-                      {room.is_host && room.status === "waiting" && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setEditingRoom(room)}
-                            aria-label={`Edit ${room.title}`}
-                            title="Edit"
-                            className="rounded-full p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700 dark:hover:bg-ink-700 dark:hover:text-white"
-                          >
-                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => cancelRoom(room)}
-                            aria-label={`Cancel ${room.title}`}
-                            title="Cancel"
-                            className="rounded-full p-1.5 text-ink-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/10 dark:hover:text-rose-400"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                        </>
+              <>
+                {(() => {
+                  const activeRooms = rooms.filter((r) => r.status === "waiting" || r.status === "live");
+                  const pastRooms = rooms.filter((r) => r.status === "ended" || r.status === "cancelled");
+                  return (
+                    <>
+                      {activeRooms.length > 0 && (
+                        <Card className="divide-y divide-ink-100 overflow-hidden dark:divide-ink-800">
+                          {activeRooms.map((room) => (
+                            <RoomRow
+                              key={room.id}
+                              room={room}
+                              onEdit={() => setEditingRoom(room)}
+                              onCancel={() => cancelRoom(room)}
+                            />
+                          ))}
+                        </Card>
                       )}
-                      <CopyLinkButton
-                        link={`${window.location.origin}/rooms/${room.id}/lobby`}
-                        iconClassName="h-3.5 w-3.5"
-                        className="rounded-full p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700 dark:hover:bg-ink-700 dark:hover:text-white"
-                      />
-                    </div>
-                  </div>
-                ))}
-              </Card>
+                      {pastRooms.length > 0 && (
+                        <details className={activeRooms.length > 0 ? "mt-4 group" : "group"}>
+                          <summary className="cursor-pointer list-none text-sm font-medium text-ink-600 hover:text-ink-900 dark:text-ink-400 dark:hover:text-white">
+                            <span className="inline-flex items-center gap-1.5">
+                              <ChevronRight className="h-4 w-4 transition-transform group-open:rotate-90" aria-hidden="true" />
+                              Past calls ({pastRooms.length})
+                            </span>
+                          </summary>
+                          <Card className="mt-3 divide-y divide-ink-100 overflow-hidden dark:divide-ink-800">
+                            {pastRooms.map((room) => (
+                              <RoomRow key={room.id} room={room} />
+                            ))}
+                          </Card>
+                        </details>
+                      )}
+                    </>
+                  );
+                })()}
+              </>
             )}
           </section>
         </div>
@@ -660,6 +688,55 @@ function Dashboard({ user, onLogout }) {
         <UpcomingCalls rooms={rooms} />
       </div>
     </main>
+  );
+}
+
+function RoomRow({ room, onEdit, onCancel }) {
+  return (
+    <div className="flex items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-ink-50 dark:hover:bg-ink-800">
+      <Link to={`/rooms/${room.id}/lobby`} className="flex min-w-0 flex-1 items-center gap-3">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-ink-100 text-ink-600 dark:bg-ink-800 dark:text-ink-400">
+          <Video className="h-4 w-4" aria-hidden="true" />
+        </span>
+        <div className="min-w-0">
+          <span className="block truncate font-medium text-ink-800 dark:text-ink-100">{room.title}</span>
+          <span className="block text-xs text-ink-600 dark:text-ink-400">
+            {hostLabel(room)}
+            {room.scheduled_for && ` · ${formatWithZone(room.scheduled_for)}`}
+          </span>
+        </div>
+      </Link>
+      <div className="flex shrink-0 items-center gap-2">
+        <Badge status={room.status}>{ROOM_STATUS_LABELS[room.status] ?? room.status}</Badge>
+        {room.is_host && room.status === "waiting" && (
+          <>
+            <button
+              type="button"
+              onClick={onEdit}
+              aria-label={`Edit ${room.title}`}
+              title="Edit"
+              className="rounded-full p-1.5 text-ink-600 hover:bg-ink-100 hover:text-ink-700 dark:text-ink-400 dark:hover:bg-ink-700 dark:hover:text-white"
+            >
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={onCancel}
+              aria-label={`Cancel ${room.title}`}
+              title="Cancel"
+              className="rounded-full p-1.5 text-ink-600 hover:bg-rose-50 hover:text-rose-600 dark:text-ink-400 dark:hover:bg-rose-500/10 dark:hover:text-rose-400"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </>
+        )}
+        <CopyLinkButton
+          link={`${window.location.origin}/rooms/${room.id}/lobby`}
+          iconClassName="h-3.5 w-3.5"
+          className="rounded-full p-1.5 text-ink-600 hover:bg-ink-100 hover:text-ink-700 dark:text-ink-400 dark:hover:bg-ink-700 dark:hover:text-white"
+        />
+      </div>
+    </div>
   );
 }
 
@@ -690,8 +767,8 @@ function UpcomingCalls({ rooms }) {
                     <CalendarClock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     {formatWithZone(room.scheduled_for)}
                   </p>
-                  <p className="mt-0.5 text-xs text-ink-400 dark:text-ink-600">
-                    {room.is_host ? "Hosted by you" : `Invited by ${room.host_display_name}`}
+                  <p className="mt-0.5 text-xs text-ink-600 dark:text-ink-400">
+                    {hostLabel(room)}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
@@ -706,14 +783,14 @@ function UpcomingCalls({ rooms }) {
                     }
                     aria-label={`Add ${room.title} to your calendar`}
                     title="Add to calendar"
-                    className="rounded-full p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700 dark:hover:bg-ink-700 dark:hover:text-white"
+                    className="rounded-full p-1.5 text-ink-600 hover:bg-ink-100 hover:text-ink-700 dark:text-ink-400 dark:hover:bg-ink-700 dark:hover:text-white"
                   >
                     <Download className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   <CopyLinkButton
                     link={`${window.location.origin}/rooms/${room.id}/lobby`}
                     iconClassName="h-3.5 w-3.5"
-                    className="rounded-full p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700 dark:hover:bg-ink-700 dark:hover:text-white"
+                    className="rounded-full p-1.5 text-ink-600 hover:bg-ink-100 hover:text-ink-700 dark:text-ink-400 dark:hover:bg-ink-700 dark:hover:text-white"
                   />
                 </div>
               </div>
@@ -771,11 +848,13 @@ function EditRoomModal({ room, onClose, onSaved }) {
   const today = toDateInputValue(new Date().toISOString());
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink-950/60 px-6" onClick={onClose}>
-      <Card className="w-full max-w-sm p-6" onClick={(e) => e.stopPropagation()}>
-        <h2 className="font-semibold text-ink-900 dark:text-white">Edit call</h2>
+    <Modal onClose={onClose} labelledBy="edit-call-title" className="w-full max-w-sm">
+      <Card className="p-6">
+        <h2 id="edit-call-title" className="font-semibold text-ink-900 dark:text-white">
+          Edit call
+        </h2>
         <form onSubmit={handleSubmit} className="mt-4 space-y-3">
-          <Input label="Title" required value={title} onChange={(e) => setTitle(e.target.value)} />
+          <Input label="Call name" required value={title} onChange={(e) => setTitle(e.target.value)} />
           <Input
             label="Date"
             type="date"
@@ -784,24 +863,27 @@ function EditRoomModal({ room, onClose, onSaved }) {
             onChange={(e) => setScheduledDate(e.target.value)}
           />
           <Input label="Time" type="time" value={scheduledTime} onChange={(e) => setScheduledTime(e.target.value)} />
-          <label className="flex items-center justify-between rounded-lg border border-ink-200 px-3 py-2 text-sm dark:border-ink-700">
-            <span className="text-ink-600 dark:text-ink-300">Let me admit guests one by one</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={requireAdmission}
-              onClick={() => setRequireAdmission((v) => !v)}
-              className={`h-5 w-9 shrink-0 rounded-full transition-colors ${
-                requireAdmission ? "bg-brand-600" : "bg-ink-200 dark:bg-ink-700"
-              }`}
-            >
-              <span
-                className={`block h-4 w-4 translate-x-0.5 rounded-full bg-white transition-transform ${
-                  requireAdmission ? "translate-x-[1.125rem]" : ""
+          <div className="rounded-lg border border-ink-200 px-3 py-2 dark:border-ink-700">
+            <label className="flex items-center justify-between text-sm">
+              <span className="text-ink-600 dark:text-ink-300">Guests wait in a lobby until I let them in</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={requireAdmission}
+                onClick={() => setRequireAdmission((v) => !v)}
+                className={`h-5 w-9 shrink-0 rounded-full transition-colors ${
+                  requireAdmission ? "bg-brand-600" : "bg-ink-200 dark:bg-ink-700"
                 }`}
-              />
-            </button>
-          </label>
+              >
+                <span
+                  className={`block h-4 w-4 translate-x-0.5 rounded-full bg-white transition-transform ${
+                    requireAdmission ? "translate-x-[1.125rem]" : ""
+                  }`}
+                />
+              </button>
+            </label>
+            <p className="mt-1 text-xs text-ink-600 dark:text-ink-400">Invited people skip the lobby</p>
+          </div>
           {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
           <div className="flex gap-3 pt-1">
             <Button type="button" variant="secondary" className="flex-1" onClick={onClose}>
@@ -813,7 +895,7 @@ function EditRoomModal({ room, onClose, onSaved }) {
           </div>
         </form>
       </Card>
-    </div>
+    </Modal>
   );
 }
 
@@ -868,7 +950,9 @@ function StartCallCard({ onCreated }) {
   if (createdRoom) {
     return (
       <Card className="p-6">
-        <h2 className="text-lg font-semibold text-ink-900 dark:text-white">Call ready</h2>
+        <h2 className="text-lg font-semibold text-ink-900 dark:text-white">
+          {createdRoom.scheduled_for ? "Call scheduled" : "Call ready"}
+        </h2>
         <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">
           Share this link with everyone joining "{createdRoom.title}".
         </p>
@@ -889,7 +973,7 @@ function StartCallCard({ onCreated }) {
         )}
         {invited.length > 0 && (
           <p className="mt-2 text-xs text-ink-600 dark:text-ink-400">
-            Also invited: {invited.map((p) => p.display_name).join(", ")}
+            Invited: {invited.map((p) => p.display_name).join(", ")}
           </p>
         )}
         <div className="mt-4 flex gap-3">
@@ -897,7 +981,7 @@ function StartCallCard({ onCreated }) {
             Create another
           </Button>
           <Button className="flex-1" href={`/rooms/${createdRoom.id}/lobby`}>
-            Join now
+            {createdRoom.scheduled_for ? "Open call" : "Join now"}
           </Button>
         </div>
       </Card>
@@ -912,11 +996,11 @@ function StartCallCard({ onCreated }) {
       </p>
       <form onSubmit={handleCreateCall} className="mt-4 space-y-3">
         <Input
+          label="Call name"
           required
           placeholder="e.g. Weekly team sync"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
-          aria-label="Call title"
         />
 
         <div className="flex gap-2">
@@ -966,24 +1050,27 @@ function StartCallCard({ onCreated }) {
 
         <ParticipantPicker selected={participants} onChange={setParticipants} />
 
-        <label className="flex items-center justify-between rounded-lg border border-ink-200 px-3 py-2 text-sm dark:border-ink-700">
-          <span className="text-ink-600 dark:text-ink-300">Let me admit guests one by one</span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={requireAdmission}
-            onClick={() => setRequireAdmission((v) => !v)}
-            className={`h-5 w-9 shrink-0 rounded-full transition-colors ${
-              requireAdmission ? "bg-brand-600" : "bg-ink-200 dark:bg-ink-700"
-            }`}
-          >
-            <span
-              className={`block h-4 w-4 translate-x-0.5 rounded-full bg-white transition-transform ${
-                requireAdmission ? "translate-x-[1.125rem]" : ""
+        <div className="rounded-lg border border-ink-200 px-3 py-2 dark:border-ink-700">
+          <label className="flex items-center justify-between text-sm">
+            <span className="text-ink-600 dark:text-ink-300">Guests wait in a lobby until I let them in</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={requireAdmission}
+              onClick={() => setRequireAdmission((v) => !v)}
+              className={`h-5 w-9 shrink-0 rounded-full transition-colors ${
+                requireAdmission ? "bg-brand-600" : "bg-ink-200 dark:bg-ink-700"
               }`}
-            />
-          </button>
-        </label>
+            >
+              <span
+                className={`block h-4 w-4 translate-x-0.5 rounded-full bg-white transition-transform ${
+                  requireAdmission ? "translate-x-[1.125rem]" : ""
+                }`}
+              />
+            </button>
+          </label>
+          <p className="mt-1 text-xs text-ink-600 dark:text-ink-400">Invited people skip the lobby</p>
+        </div>
 
         <Button type="submit" loading={creating} className="w-full">
           <Plus className="h-4 w-4" aria-hidden="true" />

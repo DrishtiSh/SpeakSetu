@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Captions,
@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import Button from "../components/ui/Button.jsx";
 import Input from "../components/ui/Input.jsx";
+import Modal from "../components/ui/Modal.jsx";
 import Logo from "../components/Logo.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
 import { extractRoomId } from "../lib/rooms.js";
@@ -29,8 +30,8 @@ const NAV_LINKS = [
 
 const TRUST_ITEMS = [
   { icon: GitBranch, label: "Open source · self-hostable" },
-  { icon: Globe2, label: "English, Hindi & Hinglish" },
-  { icon: CheckCircle2, label: "WCAG 2.1 AA target" },
+  { icon: Globe2, label: "English and Hindi (Hinglish coming soon)" },
+  { icon: CheckCircle2, label: "Working towards WCAG 2.1 AA" },
 ];
 
 const ACCENTS = {
@@ -43,7 +44,8 @@ const FEATURES = [
     icon: Captions,
     accent: "brand",
     title: "Live captions, both languages",
-    body: "Draft words appear in grey as people speak and turn solid white once final — in English or Hindi, under every video tile.",
+    body: "Words appear as people speak and settle a moment later, in English or Hindi, under each person's video.",
+    comingSoon: true,
   },
   {
     icon: MessageSquareText,
@@ -55,20 +57,21 @@ const FEATURES = [
     icon: FileText,
     accent: "brand",
     title: "Transcript + AI summary",
-    body: "Every call ends with a searchable, who-said-what transcript and a short Gemini summary of decisions and action items.",
+    body: "Every call ends with a searchable, who-said-what transcript and a short AI summary of decisions and action items.",
+    comingSoon: true,
   },
   {
     icon: Keyboard,
     accent: "accent",
     title: "Built to be accessible",
-    body: "Fully usable with a keyboard and a screen reader, with high-contrast captions and adjustable text size.",
+    body: "Works with a keyboard and a screen reader. High-contrast, resizable captions arrive with live captions.",
   },
 ];
 
 const STEPS = [
-  { n: "01", title: "Create a call", body: "Sign in, name the room, and share one link with everyone joining." },
+  { n: "01", title: "Create a call", body: "Log in, name the call, and share one link with everyone joining." },
   { n: "02", title: "Speak or type", body: "Each person's mic feeds live captions; typed messages get read aloud." },
-  { n: "03", title: "Leave with a transcript", body: "A searchable transcript and AI summary are ready as soon as you hang up." },
+  { n: "03", title: "Leave with a transcript", body: "Coming soon: a searchable transcript and AI summary when you hang up." },
 ];
 
 export default function Landing({ onGetStarted, onLogin }) {
@@ -181,7 +184,7 @@ function Hero({ onGetStarted, onJoinCall }) {
         <div>
           <span className="inline-flex items-center gap-2 rounded-full border border-ink-200 bg-white px-3 py-1 text-xs font-medium text-ink-600 shadow-soft dark:border-ink-700 dark:bg-ink-900 dark:text-ink-300">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-            Built for India's 63M+ deaf &amp; hard-of-hearing
+            Built for India's 63 million people with hearing loss
           </span>
 
           <h1 className="mt-6 font-display text-5xl font-extrabold leading-[1.05] tracking-tight text-ink-900 dark:text-white sm:text-6xl">
@@ -194,9 +197,8 @@ function Hero({ onGetStarted, onJoinCall }) {
           </h1>
 
           <p className="mt-6 max-w-md text-lg text-ink-600 dark:text-ink-400">
-            Live English and Hindi captions under every speaker, typed messages read aloud to
-            the room, and a searchable transcript when you're done — open source and
-            self-hostable.
+            Typed messages read aloud to the room today, with live English and Hindi captions
+            and searchable transcripts coming soon. Open source and self-hostable.
           </p>
 
           <div className="mt-8 flex flex-col gap-3 sm:flex-row">
@@ -220,7 +222,7 @@ function Hero({ onGetStarted, onJoinCall }) {
           <ul className="mt-10 flex flex-wrap gap-x-6 gap-y-3">
             {TRUST_ITEMS.map(({ icon: Icon, label }) => (
               <li key={label} className="flex items-center gap-2 text-sm text-ink-600 dark:text-ink-400">
-                <Icon className="h-4 w-4 text-ink-400 dark:text-ink-600" aria-hidden="true" />
+                <Icon className="h-4 w-4 text-ink-500" aria-hidden="true" />
                 {label}
               </li>
             ))}
@@ -288,7 +290,7 @@ function CallMockup() {
         </div>
       </div>
 
-      <div className="absolute -left-6 top-8 hidden animate-float items-center gap-2.5 rounded-xl bg-white p-3 shadow-popover dark:bg-ink-800 sm:flex">
+      <div className="absolute -left-6 top-36 hidden animate-float items-center gap-2.5 rounded-xl bg-white p-3 shadow-popover dark:bg-ink-800 sm:flex">
         <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-50 text-brand-600 dark:bg-brand-500/10 dark:text-brand-300">
           <Volume2 className="h-4 w-4" aria-hidden="true" />
         </span>
@@ -296,14 +298,6 @@ function CallMockup() {
           <p className="text-xs font-semibold text-ink-800 dark:text-white">Typed message</p>
           <p className="text-xs text-ink-600 dark:text-ink-400">"Can you repeat that?"</p>
         </div>
-      </div>
-
-      <div
-        className="absolute -right-3 -top-4 hidden animate-float items-center gap-1.5 rounded-full bg-white py-1.5 pl-2 pr-3 text-xs font-medium text-ink-700 shadow-popover dark:bg-ink-800 dark:text-ink-200 sm:flex"
-        style={{ animationDelay: "1.2s" }}
-      >
-        <CheckCircle2 className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-        Caption delay ~2s
       </div>
     </div>
   );
@@ -330,19 +324,24 @@ function Features() {
             Why SpeakSetu
           </p>
           <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-ink-900 dark:text-white sm:text-4xl">
-            Built for how real calls actually go
+            Built for how calls really go
           </h2>
         </div>
 
         <div className="mt-12 grid gap-6 sm:grid-cols-2">
-          {FEATURES.map(({ icon: Icon, accent, title, body }) => (
+          {FEATURES.map(({ icon: Icon, accent, title, body, comingSoon }) => (
             <div
               key={title}
-              className="group rounded-2xl border border-ink-100 bg-white p-8 shadow-soft
+              className="group relative rounded-2xl border border-ink-100 bg-white p-8 shadow-soft
                 transition-all duration-300 ease-out
                 hover:-translate-y-1.5 hover:border-brand-200 hover:shadow-popover
                 dark:border-ink-800 dark:bg-ink-900 dark:hover:border-brand-700"
             >
+              {comingSoon && (
+                <span className="absolute right-5 top-5 rounded-full bg-ink-100 px-2.5 py-1 text-xs font-medium text-ink-600 dark:bg-ink-800 dark:text-ink-300">
+                  Coming soon
+                </span>
+              )}
               <span
                 className={`flex h-12 w-12 items-center justify-center rounded-xl transition-transform duration-300 group-hover:scale-110 ${ACCENTS[accent]}`}
               >
@@ -405,7 +404,7 @@ function CtaBand({ onGetStarted }) {
           Ready to make your next call accessible?
         </h2>
         <p className="mx-auto mt-3 max-w-md text-brand-100">
-          It's free, open source, and takes about a minute to set up your first room.
+          It's free, open source, and takes about a minute to set up your first call.
         </p>
         <Button
           variant="light"
@@ -425,33 +424,6 @@ function JoinCallModal({ open, onClose }) {
   const navigate = useNavigate();
   const [value, setValue] = useState("");
   const [error, setError] = useState(null);
-  const dialogRef = useRef(null);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    dialogRef.current?.focus();
-
-    function onKeyDown(e) {
-      if (e.key === "Escape") {
-        onClose();
-        return;
-      }
-      if (e.key !== "Tab" || !dialogRef.current) return;
-      const focusable = dialogRef.current.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
-      if (focusable.length === 0) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -466,64 +438,69 @@ function JoinCallModal({ open, onClose }) {
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink-950/60 px-4 backdrop-blur-sm"
-      onClick={onClose}
+    <Modal
+      onClose={onClose}
+      labelledBy="join-call-title"
+      overlayClassName="backdrop-blur-sm"
+      className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-popover animate-fade-in dark:bg-ink-900"
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="join-call-title"
-        tabIndex={-1}
-        className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-popover outline-none animate-fade-in dark:bg-ink-900"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between">
-          <h2 id="join-call-title" className="text-lg font-semibold text-ink-900 dark:text-white">
-            Join a call
-          </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-400 hover:bg-ink-100 dark:hover:bg-ink-800"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
-        <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">
-          Paste the link someone shared with you, or enter the call code.
-        </p>
-        <form onSubmit={handleSubmit} className="mt-4 space-y-3">
-          <Input
-            autoFocus
-            aria-label="Call link or code"
-            placeholder="e.g. a shared call link or code"
-            value={value}
-            onChange={(e) => {
-              setValue(e.target.value);
-              setError(null);
-            }}
-          />
-          {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
-          <Button type="submit" className="w-full">
-            Join
-          </Button>
-        </form>
+      <div className="flex items-center justify-between">
+        <h2 id="join-call-title" className="text-lg font-semibold text-ink-900 dark:text-white">
+          Join a call
+        </h2>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-600 hover:bg-ink-100 dark:text-ink-400 dark:hover:bg-ink-800"
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
       </div>
-    </div>
+      <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">
+        Paste the link someone shared with you, or enter the call code.
+      </p>
+      <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+        <Input
+          autoFocus
+          aria-label="Call link or code"
+          placeholder="Paste a call link or code"
+          value={value}
+          onChange={(e) => {
+            setValue(e.target.value);
+            setError(null);
+          }}
+        />
+        {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
+        <Button type="submit" className="w-full">
+          Join
+        </Button>
+      </form>
+    </Modal>
   );
 }
 
 function Footer() {
   return (
     <footer className="border-t border-ink-100 py-10 dark:border-ink-800">
-      <div className="mx-auto flex max-w-6xl flex-col items-center gap-3 px-6 text-center sm:flex-row sm:justify-between sm:text-left">
+      <div className="mx-auto flex max-w-6xl flex-col items-center gap-4 px-6 text-center sm:flex-row sm:justify-between sm:text-left">
         <Logo hindi />
         <p className="text-sm text-ink-600 dark:text-ink-400">
           Open source · MIT licensed · built for deaf and hard-of-hearing users first.
         </p>
+        <nav className="flex items-center gap-5 text-sm font-medium text-ink-600 dark:text-ink-400">
+          <a
+            href="https://github.com/DrishtiSh/SpeakSetu"
+            target="_blank"
+            rel="noreferrer"
+            className="hover:text-ink-900 dark:hover:text-white"
+          >
+            GitHub
+          </a>
+          <a href="/privacy" className="hover:text-ink-900 dark:hover:text-white">
+            Privacy
+          </a>
+        </nav>
       </div>
     </footer>
   );
