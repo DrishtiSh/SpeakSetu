@@ -13,6 +13,14 @@
 //     regaining the account via "Forgot password" still shares it with
 //     whoever linked a login to it first. An already-verified account's
 //     linked logins must NOT be touched by its own reset.
+//  3. POST /:provider/begin must only be reachable from our own frontend's
+//     origin — otherwise a token alone isn't enough to stop the hijack in
+//     (1): an attacker can host a page with a hidden form carrying their
+//     OWN token, auto-submitted from a victim's browser. The server would
+//     see a valid token (the attacker's) and still mint a CSRF cookie and
+//     a real Google redirect in the victim's browser. A cross-site form
+//     POST always carries a real, unspoofable Origin header, so only our
+//     own frontend's origin may drive this endpoint.
 //
 // There's no test harness here that spins up its own server/DB yet — this
 // hits the already-running dev stack directly, same as this project's own
@@ -29,6 +37,7 @@ import { pool } from "../db/pool.js";
 import { signResetToken } from "../auth.js";
 
 const API = process.env.API_BASE_URL ?? "http://localhost:4000";
+const FRONTEND_ORIGIN = process.env.CORS_ORIGIN ?? "http://localhost:5173";
 
 // An idle pg Pool keeps the process alive — without this, `node --test`
 // never exits on its own once the tests finish.
@@ -72,7 +81,7 @@ test("POST /:provider/begin binds the OAuth state to whoever's token was submitt
   // ignored entirely.
   const res = await fetch(`${API}/api/auth/google/begin`, {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: FRONTEND_ORIGIN },
     redirect: "manual",
     body: new URLSearchParams({
       token: victim.token,
@@ -91,7 +100,7 @@ test("POST /:provider/begin binds the OAuth state to whoever's token was submitt
   // nothing proving who's asking) must be rejected, not quietly accepted.
   const forged = await fetch(`${API}/api/auth/google/begin`, {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: FRONTEND_ORIGIN },
     redirect: "manual",
     body: new URLSearchParams({ purpose: "calendar_connect", userId: attacker.user.id }),
   });
@@ -99,6 +108,23 @@ test("POST /:provider/begin binds the OAuth state to whoever's token was submitt
   assert.ok(
     !forged.headers.get("location")?.startsWith("https://accounts.google.com/"),
     "a request with no valid token must not reach Google"
+  );
+
+  // The attack a token check alone can't stop: an attacker hosts a page
+  // with a hidden form carrying their OWN (valid) token, auto-submitted
+  // from a victim's browser. A cross-site form POST still carries the
+  // real page's Origin, which can't be spoofed by the page itself — that
+  // must be rejected even though the token is genuine.
+  const spoofedOrigin = await fetch(`${API}/api/auth/google/begin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "https://evil.example" },
+    redirect: "manual",
+    body: new URLSearchParams({ token: attacker.token, purpose: "calendar_connect" }),
+  });
+  assert.equal(spoofedOrigin.status, 302);
+  assert.ok(
+    !spoofedOrigin.headers.get("location")?.startsWith("https://accounts.google.com/"),
+    "a request from a foreign Origin must not reach Google even with a valid token"
   );
 
   // The old vulnerable shape — a GET with everything in the query string,

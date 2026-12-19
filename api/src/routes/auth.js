@@ -218,6 +218,19 @@ authRouter.post("/:provider/begin", express.urlencoded({ extended: false }), asy
         ? `${frontendUrl}/account?linkError=1`
         : `${frontendUrl}/?oauthError=1`;
 
+  // A valid token alone isn't enough: a page an attacker hosts elsewhere
+  // can embed a hidden form with the ATTACKER'S OWN token and auto-submit
+  // it from a victim's browser. The server would see a valid token and
+  // mint a CSRF cookie in the victim's browser, then send the victim to
+  // Google's real consent screen — if they approve, the calendar/identity
+  // ends up linked to the attacker's account. A cross-site form POST still
+  // carries a real Origin header that no page can spoof, so only our own
+  // frontend's origin is allowed to drive this endpoint.
+  if (req.get("origin") !== frontendUrl) {
+    console.error(`[oauth] begin: rejected origin ${req.get("origin")}`);
+    return res.redirect(errUrl);
+  }
+
   if (!PROVIDERS[provider] || (!calendar && purpose !== "link_identity")) {
     return res.redirect(errUrl);
   }
