@@ -18,6 +18,7 @@ import { RoomServiceClient, TrackSource } from "livekit-server-sdk";
 import { pool } from "../db/pool.js";
 import { verifyJwt } from "../auth.js";
 import { isUuid } from "../lib/validate.js";
+import { generateSummaryForRoom } from "../jobs/generateSummary.js";
 
 const roomService = new RoomServiceClient(
   process.env.LIVEKIT_URL,
@@ -458,6 +459,8 @@ async function handleEndCall(io, socket) {
   pendingLobbyRequests.delete(roomId);
   raisedHandsByRoom.delete(roomId);
   mediaJoinedByRoom.delete(roomId);
+
+  generateSummaryForRoom(roomId).catch((err) => console.error("[generateSummary] failed:", err));
 }
 
 // Host-only: toggles whether new guests wait in the lobby or are auto-admitted.

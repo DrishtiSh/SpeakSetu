@@ -2,6 +2,7 @@ import { Router, raw } from "express";
 import { WebhookReceiver } from "livekit-server-sdk";
 import { pool } from "../db/pool.js";
 import { getIo } from "../io.js";
+import { generateSummaryForRoom } from "../jobs/generateSummary.js";
 
 export const webhooksRouter = Router();
 
@@ -31,7 +32,10 @@ webhooksRouter.post("/livekit", raw({ type: "*/*" }), async (req, res) => {
       const room = rows[0];
       // Covers the case everyone leaves without the host pressing "End call" —
       // the room would otherwise stay "Live" forever.
-      if (room) getIo()?.to(`room:${room.id}`).emit("call_ended");
+      if (room) {
+        getIo()?.to(`room:${room.id}`).emit("call_ended");
+        generateSummaryForRoom(room.id).catch((err) => console.error("[generateSummary] failed:", err));
+      }
     }
   }
 

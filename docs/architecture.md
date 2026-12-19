@@ -129,12 +129,16 @@ Four flows make up the app. Captions are the hard one: final text within
    language with `speechSynthesis`. Anyone can switch read-aloud off.
 
 ### 4. After the call
-1. When the last person leaves, LiveKit calls the Node service's webhook
-   with `room_finished`.
-2. Node service builds the transcript from saved captions + chat, asks
-   Gemini for a summary with decisions and action items.
-3. Everyone who was in the call can open the transcript + summary, search
-   them, download a text file.
+1. A call ends either because the host presses "End call," or — when
+   everyone leaves without that — because LiveKit calls the Node service's
+   webhook with `room_finished`. Either path marks the room `ended`.
+2. Either path also asks Gemini for a summary with action items, built from
+   the call's saved chat + typed-speech messages (captions aren't built
+   yet, so spoken audio that was never typed isn't in it). Skipped if
+   `GEMINI_API_KEY` isn't set, or if nothing was said — a call still has a
+   transcript either way, just no summary.
+3. The host, or anyone who was ever admitted into the call, can open the
+   transcript + summary, search them, download the transcript as text.
 
 ## Data model
 

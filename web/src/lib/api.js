@@ -39,6 +39,7 @@ const ERROR_MESSAGES = {
   call_ended: "This call has ended.",
   call_cancelled: "This call was cancelled.",
   not_admitted: "The host hasn't let you in yet.",
+  not_a_participant: "You weren't in this call, so there's nothing to show you here.",
   not_implemented: "This isn't available yet.",
   rate_limited_15m: "Too many attempts. Wait 15 minutes and try again.",
   rate_limited_1h: "Too many attempts. Wait an hour and try again.",

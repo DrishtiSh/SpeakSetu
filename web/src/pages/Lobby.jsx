@@ -149,9 +149,14 @@ export default function Lobby() {
             </span>
             <p className="mt-4 font-medium text-ink-800 dark:text-white">This call has ended</p>
             <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">The host ended it for everyone.</p>
-            <Button variant="secondary" className="mt-6 w-full" onClick={leave}>
-              Back home
-            </Button>
+            <div className="mt-6 flex gap-3">
+              <Button variant="secondary" className="flex-1" onClick={leave}>
+                Back home
+              </Button>
+              <Button variant="primary" className="flex-1" onClick={() => navigate(`/rooms/${roomId}/transcript`)}>
+                View transcript
+              </Button>
+            </div>
           </>
         ) : status === "cancelled" ? (
           <>

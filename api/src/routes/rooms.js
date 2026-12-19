@@ -199,12 +199,62 @@ roomsRouter.post("/:id/token", async (req, res) => {
   res.json({ token: await at.toJwt(), url: process.env.LIVEKIT_URL, roomId: room.id });
 });
 
+// People allowed to see a room's transcript/summary: the host, or anyone
+// who was ever admitted into the call — not just those still connected
+// (the call being over means left_at is set for everyone by now).
+async function canViewRoom(room, userId) {
+  if (room.host_id === userId) return true;
+  const { rowCount } = await pool.query(
+    "SELECT 1 FROM room_participants WHERE room_id = $1 AND user_id = $2 LIMIT 1",
+    [room.id, userId]
+  );
+  return rowCount > 0;
+}
+
 // GET /api/rooms/:id/transcript?q= -> captions + chat in time order, optional search
-roomsRouter.get("/:id/transcript", (req, res) => {
-  res.status(501).json({ error: "not_implemented" });
+roomsRouter.get("/:id/transcript", async (req, res) => {
+  const { rows } = await pool.query("SELECT id, host_id FROM rooms WHERE id = $1", [req.params.id]);
+  const room = rows[0];
+  if (!room) return res.status(404).json({ error: "room_not_found" });
+  if (!(await canViewRoom(room, req.user.id))) return res.status(403).json({ error: "not_a_participant" });
+
+  const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 200) : "";
+  const like = q ? `%${q}%` : null;
+
+  const { rows: messages } = await pool.query(
+    `SELECT m.id, m.kind, m.user_id AS "speakerId", u.display_name AS "speakerName",
+            m.text, NULL AS lang, m.created_at AS "at"
+     FROM messages m JOIN users u ON u.id = m.user_id
+     WHERE m.room_id = $1 AND ($2::text IS NULL OR m.text ILIKE $2)
+     ORDER BY m.created_at ASC`,
+    [room.id, like]
+  );
+  // Captions aren't generated yet (no engine is wired up), so this is
+  // always empty today — kept so the transcript needs no changes once one is.
+  const { rows: captions } = await pool.query(
+    `SELECT c.id, 'caption' AS kind, c.speaker_id AS "speakerId", u.display_name AS "speakerName",
+            c.text, c.lang, c.created_at AS "at"
+     FROM caption_segments c JOIN users u ON u.id = c.speaker_id
+     WHERE c.room_id = $1 AND ($2::text IS NULL OR c.text ILIKE $2)
+     ORDER BY c.created_at ASC`,
+    [room.id, like]
+  );
+
+  const combined = [...messages, ...captions].sort((a, b) => new Date(a.at) - new Date(b.at));
+  res.json(combined);
 });
 
-// GET /api/rooms/:id/summary -> the AI summary
-roomsRouter.get("/:id/summary", (req, res) => {
-  res.status(501).json({ error: "not_implemented" });
+// GET /api/rooms/:id/summary -> the AI summary, generated once the call ends
+roomsRouter.get("/:id/summary", async (req, res) => {
+  const { rows } = await pool.query("SELECT id, host_id FROM rooms WHERE id = $1", [req.params.id]);
+  const room = rows[0];
+  if (!room) return res.status(404).json({ error: "room_not_found" });
+  if (!(await canViewRoom(room, req.user.id))) return res.status(403).json({ error: "not_a_participant" });
+
+  const { rows: summaryRows } = await pool.query(
+    `SELECT summary, action_items AS "actionItems", model, created_at AS "createdAt"
+     FROM summaries WHERE room_id = $1`,
+    [room.id]
+  );
+  res.json(summaryRows[0] ?? null);
 });

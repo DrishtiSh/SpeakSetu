@@ -694,7 +694,10 @@ function Dashboard({ user, onLogout }) {
 function RoomRow({ room, onEdit, onCancel }) {
   return (
     <div className="flex items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-ink-50 dark:hover:bg-ink-800">
-      <Link to={`/rooms/${room.id}/lobby`} className="flex min-w-0 flex-1 items-center gap-3">
+      <Link
+        to={room.status === "ended" ? `/rooms/${room.id}/transcript` : `/rooms/${room.id}/lobby`}
+        className="flex min-w-0 flex-1 items-center gap-3"
+      >
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-ink-100 text-ink-600 dark:bg-ink-800 dark:text-ink-400">
           <Video className="h-4 w-4" aria-hidden="true" />
         </span>

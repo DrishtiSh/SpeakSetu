@@ -38,12 +38,17 @@ Calls, accounts and scheduling work end to end:
   edit or cancel a scheduled call, add it to a calendar.
 - **Dashboard**: your calls (upcoming/live first, past calls collapsed) and
   an upcoming-calls sidebar.
+- **After the call**: a searchable transcript of chat and typed-speech
+  messages, downloadable as text, plus an AI summary with action items
+  (Gemini) — optional, generated automatically once a call ends if
+  `GEMINI_API_KEY` is set, skipped gracefully if it isn't.
 
 Postgres migrations (`api/src/db/migrations/`) run automatically on API
 startup — no separate migration step needed.
 
-Not yet built, per `docs/architecture.md`'s build plan: live captions
-(the `captions/` Python service), the post-call transcript and AI summary.
+Not yet built, per `docs/architecture.md`'s build plan: live captions (the
+`captions/` Python service) — so the transcript today only has typed text,
+not spoken audio that was never typed.
 
 ## Running it locally
 
