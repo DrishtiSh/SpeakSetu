@@ -53,3 +53,14 @@ Not yet built, per `docs/architecture.md`'s build plan: live captions
 4. `cd web && npm install && npm run dev` — web app on :5173.
 5. `cd captions && pip install -r requirements.txt && python agent.py dev` —
    captions worker.
+
+**On Linux:** `infra/livekit.yaml` points its webhook at
+`host.docker.internal`, which Docker resolves for you on Mac and Windows
+but not on Linux. Either add this to the `livekit` service in
+`infra/docker-compose.yml`:
+```yaml
+extra_hosts:
+  - "host.docker.internal:host-gateway"
+```
+or point the webhook URL in `infra/livekit.yaml` at the host's real
+Docker-bridge IP instead.

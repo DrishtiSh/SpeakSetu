@@ -156,6 +156,36 @@ async function markRemoved(roomId, userId) {
   );
 }
 
+// Clears a removal (host changed their mind) — their next join is then
+// treated like any other returning participant's: it skips the lobby, same
+// as always, rather than re-admitting them through it.
+async function clearRemoval(roomId, userId) {
+  await pool.query(
+    `UPDATE room_participants SET role = 'guest'
+     WHERE room_id = $1 AND user_id = $2 AND role = 'removed'
+       AND joined_at = (SELECT MAX(joined_at) FROM room_participants WHERE room_id = $1 AND user_id = $2)`,
+    [roomId, userId]
+  );
+}
+
+// Everyone the host has removed from this call so far, for the host/co-host
+// panel that lets them change their mind — a plain list, not a live
+// subscription, since clearing one is rare enough not to need its own room.
+async function getRemovedParticipants(roomId) {
+  const { rows } = await pool.query(
+    `SELECT user_id AS "userId", display_name AS "displayName" FROM (
+       SELECT DISTINCT ON (rp.user_id) rp.user_id, rp.role, u.display_name
+       FROM room_participants rp
+       JOIN users u ON u.id = rp.user_id
+       WHERE rp.room_id = $1
+       ORDER BY rp.user_id, rp.joined_at DESC
+     ) latest
+     WHERE role = 'removed'`,
+    [roomId]
+  );
+  return rows;
+}
+
 async function markRoomLive(room) {
   if (room.status === "waiting") {
     await pool.query("UPDATE rooms SET status = 'live' WHERE id = $1", [room.id]);
@@ -234,6 +264,7 @@ async function admitToRoom(io, socket, room, isHost) {
     for (const [userId, info] of pendingLobbyRequests.get(room.id) ?? []) {
       socket.emit("lobby_request", { userId, displayName: info.displayName });
     }
+    socket.emit("removed_list", await getRemovedParticipants(room.id));
   }
 }
 
@@ -513,6 +544,18 @@ async function handleRemoveParticipant(io, socket, payload) {
     target.disconnect(true);
   }
   io.to(`room:${roomId}`).emit("presence", await getPresence(roomId));
+  io.to(`host:${roomId}`).emit("removed_list", await getRemovedParticipants(roomId));
+}
+
+// Host/co-host: lets someone they removed earlier back into the call.
+async function handleClearRemoval(io, socket, payload) {
+  if (!canManage(socket) || !socket.data.roomId) return;
+  const targetUserId = payload?.userId;
+  if (!targetUserId) return;
+  const roomId = socket.data.roomId;
+
+  await clearRemoval(roomId, targetUserId);
+  io.to(`host:${roomId}`).emit("removed_list", await getRemovedParticipants(roomId));
 }
 
 // Host/co-host: clears every raised hand in the call at once.
@@ -600,6 +643,7 @@ export function registerSockets(io) {
     socket.on("set_admission_mode", safe((payload) => handleSetAdmissionMode(io, socket, payload)));
     socket.on("mute_participant", safe((payload) => handleMuteParticipant(io, socket, payload)));
     socket.on("remove_participant", safe((payload) => handleRemoveParticipant(io, socket, payload)));
+    socket.on("clear_removal", safe((payload) => handleClearRemoval(io, socket, payload)));
     socket.on("make_cohost", safe((payload) => handleSetCohost(io, socket, payload, true)));
     socket.on("revoke_cohost", safe((payload) => handleSetCohost(io, socket, payload, false)));
     socket.on("set_language", (_payload) => {

@@ -45,7 +45,24 @@ export default function Lobby() {
     const socket = connectSocket(token);
     socketRef.current = socket;
 
-    socket.on("connect_error", () => setStatus("error"));
+    // Socket.IO keeps retrying a failed connection on its own (exponential
+    // backoff); showing "Couldn't connect" on the very first failure means a
+    // retry moments later can quietly admit them, yanking them off the error
+    // screen with no warning. Wait for a few consecutive failures — a real,
+    // persistent problem — before giving up and showing it.
+    let consecutiveFailures = 0;
+    socket.on("connect_error", () => {
+      consecutiveFailures += 1;
+      if (consecutiveFailures >= 3) setStatus("error");
+    });
+    // Re-joins on every connect, including this socket's own reconnects
+    // after a dropped connection — join_room is idempotent server-side, and
+    // the lobby:<roomId> membership a reconnect creates a new socket for
+    // needs re-establishing just as much as the very first join did.
+    socket.on("connect", () => {
+      consecutiveFailures = 0;
+      socket.emit("join_room", { roomId });
+    });
     socket.on("call_ended", () => navigate("/?callEnded=1"));
 
     socket.on("join_result", (result) => {
@@ -54,7 +71,6 @@ export default function Lobby() {
     });
 
     socket.connect();
-    socket.emit("join_room", { roomId });
 
     return socket;
   }

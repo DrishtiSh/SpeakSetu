@@ -108,6 +108,7 @@ export default function Call() {
   const [confirmEndOpen, setConfirmEndOpen] = useState(false);
   const [participants, setParticipants] = useState([]);
   const [pendingRequests, setPendingRequests] = useState([]); // [{ userId, displayName }]
+  const [removedParticipants, setRemovedParticipants] = useState([]); // [{ userId, displayName }]
   const [viewMode, setViewMode] = useState("grid"); // "grid" | "speaker"
   const [pinnedIdentity, setPinnedIdentity] = useState(null);
   const [floatingReactions, setFloatingReactions] = useState([]);
@@ -248,6 +249,7 @@ export default function Call() {
     socket.on("lobby_request_cancelled", ({ userId }) => {
       setPendingRequests((prev) => prev.filter((p) => p.userId !== userId));
     });
+    socket.on("removed_list", (list) => setRemovedParticipants(list));
 
     socket.on("chat_message", (msg) => receiveMessage(msg, "chat"));
     socket.on("typed_speech", (msg) => receiveMessage(msg, "typed_speech"));
@@ -308,6 +310,10 @@ export default function Call() {
     if (window.confirm(`Remove ${displayName} from the call?`)) {
       socketRef.current?.emit("remove_participant", { userId });
     }
+  }
+
+  function clearRemoval(userId) {
+    socketRef.current?.emit("clear_removal", { userId });
   }
 
   function setCohost(userId, grant) {
@@ -725,6 +731,27 @@ export default function Call() {
               );
             })}
           </ul>
+
+          {canManage && removedParticipants.length > 0 && (
+            <div className="mt-5 border-t border-white/10 pt-3">
+              <p className="text-xs font-medium uppercase tracking-wide text-ink-400">Removed</p>
+              <ul className="mt-2 space-y-2">
+                {removedParticipants.map((p) => (
+                  <li key={p.userId} className="flex items-center justify-between gap-2 text-sm text-ink-300">
+                    <span className="truncate">{p.displayName}</span>
+                    <button
+                      type="button"
+                      onClick={() => clearRemoval(p.userId)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-medium text-ink-100 hover:bg-white/20"
+                    >
+                      <UserCheck className="h-3 w-3" aria-hidden="true" />
+                      Allow back in
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </FloatingPanel>
       )}
 
@@ -930,14 +957,37 @@ function PreJoinScreen({ room, user, onSubmit, onCancel }) {
 // are actually in the call yet.
 function MediaJoinedReporter({ socketRef }) {
   const state = useConnectionState();
+  const stateRef = useRef(state);
   useEffect(() => {
-    // Fires once per transition into Connected — including after a dropped
-    // connection reconnects, since the server clears this flag on a full
-    // socket disconnect and needs to hear it again.
+    stateRef.current = state;
+  }, [state]);
+
+  useEffect(() => {
+    // Fires once per transition into Connected — covers admission (first
+    // connect) and LiveKit's own reconnect after a dropped WebRTC connection.
     if (state === ConnectionState.Connected) {
       socketRef.current?.emit("media_joined");
     }
   }, [state, socketRef]);
+
+  useEffect(() => {
+    const socket = socketRef.current;
+    if (!socket) return undefined;
+    // The Socket.IO connection and LiveKit's WebRTC connection can drop and
+    // recover independently — a brief Wi-Fi blip can reconnect the socket
+    // while the video never left Connected, so the effect above never
+    // re-fires. The server forgot this flag on that socket disconnect and
+    // needs to hear it again, so resend it here whenever the socket itself
+    // reconnects, as long as the video is still up.
+    const onSocketReconnect = () => {
+      if (stateRef.current === ConnectionState.Connected) {
+        socket.emit("media_joined");
+      }
+    };
+    socket.on("connect", onSocketReconnect);
+    return () => socket.off("connect", onSocketReconnect);
+  }, [socketRef]);
+
   return null;
 }
 
