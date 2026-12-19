@@ -14,7 +14,7 @@ import {
   requireAuth,
 } from "../auth.js";
 import { sendMail } from "../mailer.js";
-import { PROVIDERS, isOauthConfigured, getAuthorizeUrl, exchangeCodeForProfile } from "../oauth/providers.js";
+import { PROVIDERS, isOauthConfigured, getAuthorizeUrl, exchangeCode, exchangeCodeForProfile } from "../oauth/providers.js";
 
 const SPOKEN_LANGUAGES = ["en", "hi"];
 
@@ -179,6 +179,10 @@ authRouter.get("/:provider/callback", async (req, res) => {
     return res.redirect(`${frontendUrl}/?oauthError=1`);
   }
 
+  if (decodedState.purpose === "calendar_connect") {
+    return handleCalendarConnectCallback(res, provider, code, decodedState, frontendUrl);
+  }
+
   let profile;
   try {
     profile = await exchangeCodeForProfile(provider, code);
@@ -192,6 +196,48 @@ authRouter.get("/:provider/callback", async (req, res) => {
   const nextParam = decodedState.next ? `&next=${encodeURIComponent(decodedState.next)}` : "";
   res.redirect(`${frontendUrl}/?oauth=${payload}${nextParam}`);
 });
+
+// Second half of "Connect Google/Outlook Calendar" on the Account page —
+// stores the refresh token on the same oauth_identities row a login would
+// use, creating it if this provider was never used for login at all.
+async function handleCalendarConnectCallback(res, provider, code, decodedState, frontendUrl) {
+  try {
+    const { accessToken, refreshToken, expiresIn } = await exchangeCode(provider, code);
+    if (!refreshToken) {
+      // Google only hands one back on first consent, or (as we always
+      // request) with prompt=consent forced — missing here means we can't
+      // act on this host's calendar later without bothering them again.
+      console.error(`[oauth] ${provider} calendar connect: no refresh token returned`);
+      return res.redirect(`${frontendUrl}/account?calendarError=1`);
+    }
+    const profile = await PROVIDERS[provider].fetchProfile(accessToken);
+
+    const { rows: existing } = await pool.query(
+      "SELECT user_id FROM oauth_identities WHERE provider = $1 AND provider_user_id = $2",
+      [provider, profile.providerUserId]
+    );
+    if (existing.length > 0 && existing[0].user_id !== decodedState.userId) {
+      // That Google/Microsoft account is already linked to a different
+      // SpeakSetu account — refuse rather than silently moving the link.
+      return res.redirect(`${frontendUrl}/account?calendarError=1`);
+    }
+
+    const expiresAt = new Date(Date.now() + expiresIn * 1000);
+    await pool.query(
+      `INSERT INTO oauth_identities (provider, provider_user_id, user_id, email, calendar_access_token, calendar_refresh_token, calendar_token_expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (provider, provider_user_id) DO UPDATE SET
+         calendar_access_token = EXCLUDED.calendar_access_token,
+         calendar_refresh_token = EXCLUDED.calendar_refresh_token,
+         calendar_token_expires_at = EXCLUDED.calendar_token_expires_at`,
+      [provider, profile.providerUserId, decodedState.userId, profile.email, accessToken, refreshToken, expiresAt]
+    );
+    res.redirect(`${frontendUrl}/account?calendarConnected=${provider}`);
+  } catch (err) {
+    console.error(`[oauth] ${provider} calendar connect failed:`, err.message);
+    res.redirect(`${frontendUrl}/account?calendarError=1`);
+  }
+}
 
 async function findOrCreateOauthUser(provider, profile) {
   const { providerUserId, email, displayName } = profile;

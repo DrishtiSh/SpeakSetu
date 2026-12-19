@@ -1,9 +1,45 @@
 import { Router } from "express";
 import { pool } from "../db/pool.js";
-import { hashPassword, comparePassword, requireAuth, signToken } from "../auth.js";
+import { hashPassword, comparePassword, requireAuth, signToken, signCalendarConnectState } from "../auth.js";
+import { PROVIDERS, isOauthConfigured, getAuthorizeUrl } from "../oauth/providers.js";
 
 export const accountRouter = Router();
 accountRouter.use(requireAuth);
+
+// GET /api/account/calendar -> which providers (if any) have calendar access granted
+accountRouter.get("/calendar", async (req, res) => {
+  const { rows } = await pool.query(
+    "SELECT provider FROM oauth_identities WHERE user_id = $1 AND calendar_refresh_token IS NOT NULL",
+    [req.user.id]
+  );
+  res.json({ connected: rows.map((r) => r.provider) });
+});
+
+// GET /api/account/calendar/:provider/start -> { url } for the frontend to
+// navigate to. A separate, authenticated step from the redirect itself —
+// the eventual provider callback can't carry an Authorization header, so
+// this is where the user id gets bound into the signed state instead.
+accountRouter.get("/calendar/:provider/start", (req, res) => {
+  const { provider } = req.params;
+  if (!PROVIDERS[provider]) return res.status(404).json({ error: "not_found" });
+  if (!isOauthConfigured(provider)) return res.status(503).json({ error: "oauth_not_configured" });
+
+  const state = signCalendarConnectState(req.user.id);
+  res.json({ url: getAuthorizeUrl(provider, state, { calendar: true }) });
+});
+
+// POST /api/account/calendar/:provider/disconnect
+accountRouter.post("/calendar/:provider/disconnect", async (req, res) => {
+  const { provider } = req.params;
+  if (!PROVIDERS[provider]) return res.status(404).json({ error: "not_found" });
+  await pool.query(
+    `UPDATE oauth_identities
+     SET calendar_access_token = NULL, calendar_refresh_token = NULL, calendar_token_expires_at = NULL
+     WHERE provider = $1 AND user_id = $2`,
+    [provider, req.user.id]
+  );
+  res.status(204).end();
+});
 
 accountRouter.get("/", async (req, res) => {
   const { rows } = await pool.query(

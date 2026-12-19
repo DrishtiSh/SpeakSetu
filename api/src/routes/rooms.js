@@ -7,9 +7,51 @@ import { requireAuth } from "../auth.js";
 import { isUuid, isEmail } from "../lib/validate.js";
 import { getIo } from "../io.js";
 import { sendMail } from "../mailer.js";
+import { refreshAccessToken, createCalendarEvent } from "../oauth/providers.js";
 
 export const roomsRouter = Router();
 roomsRouter.use(requireAuth);
+
+// If the host has connected a calendar (Account page), this call also
+// becomes a real event with the invitees as attendees — the provider sends
+// its own calendar invite/ICS, on top of (not instead of) the plain email
+// above. A host can have at most one calendar connected at a time in
+// practice (the UI offers one "Connect" action per provider), so the first
+// row with calendar tokens is the one to use.
+async function createCalendarEventForRoom(hostId, room, attendeeEmails, joinUrl) {
+  if (attendeeEmails.length === 0) return;
+
+  const { rows } = await pool.query(
+    `SELECT provider, calendar_access_token, calendar_refresh_token, calendar_token_expires_at
+     FROM oauth_identities WHERE user_id = $1 AND calendar_refresh_token IS NOT NULL LIMIT 1`,
+    [hostId]
+  );
+  const identity = rows[0];
+  if (!identity) return;
+
+  let accessToken = identity.calendar_access_token;
+  const expiresAt = identity.calendar_token_expires_at ? new Date(identity.calendar_token_expires_at) : null;
+  if (!accessToken || !expiresAt || expiresAt.getTime() < Date.now() + 60_000) {
+    const refreshed = await refreshAccessToken(identity.provider, identity.calendar_refresh_token);
+    accessToken = refreshed.accessToken;
+    await pool.query(
+      `UPDATE oauth_identities SET calendar_access_token = $1, calendar_refresh_token = $2, calendar_token_expires_at = $3
+       WHERE user_id = $4 AND provider = $5`,
+      [accessToken, refreshed.refreshToken, new Date(Date.now() + refreshed.expiresIn * 1000), hostId, identity.provider]
+    );
+  }
+
+  const startISO = (room.scheduled_for ? new Date(room.scheduled_for) : new Date()).toISOString();
+  const endISO = new Date(new Date(startISO).getTime() + 60 * 60 * 1000).toISOString(); // default 1h duration
+
+  await createCalendarEvent(identity.provider, accessToken, {
+    summary: room.title,
+    description: `Join on SpeakSetu: ${joinUrl}`,
+    startISO,
+    endISO,
+    attendees: attendeeEmails,
+  });
+}
 
 // Caps how many bare-email invites one request can create — the route is
 // already behind requireAuth, so this is a mild backstop against someone
@@ -123,6 +165,7 @@ roomsRouter.post("/", async (req, res) => {
     const mailSubject = `${hostDisplayName} invited you to "${room.title}"`;
 
     const sends = bareEmailInvites.map((email) => sendMail({ to: email, subject: mailSubject, text: mailBody() }));
+    const attendeeEmails = [...bareEmailInvites];
 
     if (invitedUserIds.size > 0) {
       // Real-time "you've been invited" — every connected socket joins a
@@ -143,6 +186,7 @@ roomsRouter.post("/", async (req, res) => {
           });
         }
         sends.push(sendMail({ to: u.email, subject: mailSubject, text: mailBody(u.display_name) }));
+        attendeeEmails.push(u.email);
       }
     }
 
@@ -151,6 +195,16 @@ roomsRouter.post("/", async (req, res) => {
     const results = await Promise.allSettled(sends);
     for (const r of results) {
       if (r.status === "rejected") console.error("[rooms] invite email failed:", r.reason);
+    }
+
+    // Best-effort, same reasoning: if the host has connected a calendar,
+    // also put this on it as a real event with the invitees as attendees —
+    // but a provider hiccup here should never affect the room that already
+    // exists.
+    try {
+      await createCalendarEventForRoom(req.user.id, room, attendeeEmails, joinUrl);
+    } catch (err) {
+      console.error("[rooms] calendar event creation failed:", err.message);
     }
   }
 

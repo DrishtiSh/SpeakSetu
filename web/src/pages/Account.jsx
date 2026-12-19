@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { useNavigate, Link } from "react-router-dom";
-import { ArrowLeft, Save, KeyRound, Eye, EyeOff, Lock } from "lucide-react";
+import { useNavigate, useSearchParams, Link } from "react-router-dom";
+import { ArrowLeft, Save, KeyRound, Eye, EyeOff, Lock, CalendarDays } from "lucide-react";
 import { apiFetch } from "../lib/api.js";
 import { getToken, getUser, setToken } from "../lib/auth.js";
 import { usePageTitle } from "../lib/usePageTitle.js";
@@ -10,6 +10,7 @@ import Input from "../components/ui/Input.jsx";
 import Select from "../components/ui/Select.jsx";
 import Logo from "../components/Logo.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
+import { GoogleIcon, MicrosoftIcon } from "../components/BrandIcons.jsx";
 
 export default function Account() {
   const navigate = useNavigate();
@@ -51,6 +52,7 @@ export default function Account() {
         ) : (
           <>
             <ProfileCard />
+            <CalendarCard />
             <PasswordCard />
           </>
         )}
@@ -204,6 +206,105 @@ function ProfileCard() {
           Save changes
         </Button>
       </form>
+    </Card>
+  );
+}
+
+const CALENDAR_PROVIDERS = [
+  { id: "google", label: "Google Calendar", Icon: GoogleIcon },
+  { id: "microsoft", label: "Outlook Calendar", Icon: MicrosoftIcon },
+];
+
+// Connecting is a two-step redirect dance (see api/src/routes/account.js
+// and api/src/routes/auth.js): an authenticated fetch gets a one-time
+// provider URL (the user id rides inside its signed state, since the
+// eventual provider callback can't carry an Authorization header), then a
+// plain navigation takes the whole page there and back.
+function CalendarCard() {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const [connected, setConnected] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [connectingProvider, setConnectingProvider] = useState(null);
+  const [error, setError] = useState(null);
+
+  function refresh() {
+    return apiFetch("/api/account/calendar")
+      .then((d) => setConnected(d.connected))
+      .catch(() => {});
+  }
+
+  useEffect(() => {
+    refresh().finally(() => setLoading(false));
+  }, []);
+
+  // Lands here once after the connect round trip — refresh status (the
+  // redirect already proves success) and scrub the query param either way.
+  useEffect(() => {
+    if (params.get("calendarConnected")) refresh();
+    if (params.get("calendarError")) setError("Couldn't connect your calendar. Try again.");
+    if (params.get("calendarConnected") || params.get("calendarError")) {
+      navigate("/account", { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function connect(provider) {
+    setError(null);
+    setConnectingProvider(provider);
+    try {
+      const { url } = await apiFetch(`/api/account/calendar/${provider}/start`);
+      window.location.href = url;
+    } catch (err) {
+      setError(err.message);
+      setConnectingProvider(null);
+    }
+  }
+
+  async function disconnect(provider) {
+    await apiFetch(`/api/account/calendar/${provider}/disconnect`, { method: "POST" });
+    setConnected((c) => c.filter((p) => p !== provider));
+  }
+
+  return (
+    <Card className="p-6">
+      <h2 className="flex items-center gap-2 text-base font-semibold text-ink-900 dark:text-white">
+        <CalendarDays className="h-4 w-4" aria-hidden="true" />
+        Calendar
+      </h2>
+      <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">
+        Connect a calendar so people you invite also get the call as a real calendar event, not just an email.
+      </p>
+      {error && <p className="mt-3 text-sm text-rose-600 dark:text-rose-400">{error}</p>}
+      {!loading && (
+        <div className="mt-4 space-y-2.5">
+          {CALENDAR_PROVIDERS.map(({ id, label, Icon }) => (
+            <div
+              key={id}
+              className="flex items-center justify-between rounded-lg border border-ink-200 px-3 py-2.5 dark:border-ink-700"
+            >
+              <span className="flex items-center gap-2 text-sm font-medium text-ink-800 dark:text-ink-100">
+                <Icon className="h-4 w-4 shrink-0" />
+                {label}
+              </span>
+              {connected.includes(id) ? (
+                <Button variant="secondary" size="sm" onClick={() => disconnect(id)}>
+                  Disconnect
+                </Button>
+              ) : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={connectingProvider === id}
+                  onClick={() => connect(id)}
+                >
+                  Connect
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </Card>
   );
 }
