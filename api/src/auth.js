@@ -33,6 +33,24 @@ export function signToken(user) {
   );
 }
 
+// CSRF protection for the Google/Microsoft redirect dance — no server-side
+// storage needed, just a short-lived signed token round-tripped through
+// the provider. Carries `next` (the deep-link target, if any) through the
+// whole OAuth detour so "log in to join this call" survives it.
+const OAUTH_STATE_TTL = "10m";
+
+export function signOauthState(next) {
+  return jwt.sign({ purpose: "oauth_state", next: next ?? null, nonce: crypto.randomUUID() }, JWT_SECRET, {
+    expiresIn: OAUTH_STATE_TTL,
+  });
+}
+
+export function verifyOauthState(state) {
+  const decoded = jwt.verify(state, JWT_SECRET);
+  if (decoded.purpose !== "oauth_state") throw new Error("not an oauth state token");
+  return decoded;
+}
+
 const RESET_TOKEN_TTL = "30m";
 
 export function signResetToken(user) {

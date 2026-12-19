@@ -8,10 +8,13 @@ import {
   signToken,
   signResetToken,
   verifyResetToken,
+  signOauthState,
+  verifyOauthState,
   blacklistToken,
   requireAuth,
 } from "../auth.js";
 import { sendMail } from "../mailer.js";
+import { PROVIDERS, isOauthConfigured, getAuthorizeUrl, exchangeCodeForProfile } from "../oauth/providers.js";
 
 const SPOKEN_LANGUAGES = ["en", "hi"];
 
@@ -141,3 +144,89 @@ authRouter.post("/reset-password", async (req, res) => {
   await blacklistToken(decoded); // the link is single-use
   res.json({ message: "Password updated. You can log in now." });
 });
+
+// GET /api/auth/:provider/start -> redirects to Google/Microsoft's own
+// login page. A plain browser navigation, not a fetch — the frontend just
+// links to this. ?next= is an optional deep-link target (e.g. a call to
+// join) carried through the whole round trip via the signed state token.
+authRouter.get("/:provider/start", (req, res) => {
+  const { provider } = req.params;
+  if (!PROVIDERS[provider]) return res.status(404).json({ error: "not_found" });
+  if (!isOauthConfigured(provider)) return res.status(503).json({ error: "oauth_not_configured" });
+
+  const next = typeof req.query.next === "string" && req.query.next ? req.query.next : null;
+  res.redirect(getAuthorizeUrl(provider, signOauthState(next)));
+});
+
+// GET /api/auth/:provider/callback -> Google/Microsoft redirect back here
+// with a code. Finds or creates the local account, then redirects to the
+// frontend with our own {token, user} in the query — same shape
+// register/login already return — so the frontend can reuse its existing
+// storage path (see web/src/lib/auth.js's completeOAuth).
+authRouter.get("/:provider/callback", async (req, res) => {
+  const { provider } = req.params;
+  const { code, state, error } = req.query;
+  const frontendUrl = process.env.CORS_ORIGIN ?? "http://localhost:5173";
+
+  if (!PROVIDERS[provider] || error || !code || !state) {
+    return res.redirect(`${frontendUrl}/?oauthError=1`);
+  }
+
+  let decodedState;
+  try {
+    decodedState = verifyOauthState(state);
+  } catch {
+    return res.redirect(`${frontendUrl}/?oauthError=1`);
+  }
+
+  let profile;
+  try {
+    profile = await exchangeCodeForProfile(provider, code);
+  } catch (err) {
+    console.error(`[oauth] ${provider} exchange failed:`, err.message);
+    return res.redirect(`${frontendUrl}/?oauthError=1`);
+  }
+
+  const user = await findOrCreateOauthUser(provider, profile);
+  const payload = encodeURIComponent(JSON.stringify({ token: signToken(user), user }));
+  const nextParam = decodedState.next ? `&next=${encodeURIComponent(decodedState.next)}` : "";
+  res.redirect(`${frontendUrl}/?oauth=${payload}${nextParam}`);
+});
+
+async function findOrCreateOauthUser(provider, profile) {
+  const { providerUserId, email, displayName } = profile;
+
+  const { rows: linked } = await pool.query(
+    `SELECT u.id, u.email, u.display_name, u.spoken_language
+     FROM oauth_identities oi JOIN users u ON u.id = oi.user_id
+     WHERE oi.provider = $1 AND oi.provider_user_id = $2`,
+    [provider, providerUserId]
+  );
+  if (linked.length > 0) return linked[0];
+
+  // Google/Microsoft both guarantee this email belongs to the account that
+  // just authenticated — trusting it for linking is standard practice even
+  // though our own password signup doesn't verify emails.
+  const { rows: existing } = await pool.query(
+    "SELECT id, email, display_name, spoken_language FROM users WHERE email = $1",
+    [email]
+  );
+  let user = existing[0];
+  if (!user) {
+    const passwordHash = await hashPassword(crypto.randomUUID()); // unusable, same trick as guest accounts
+    const { rows } = await pool.query(
+      `INSERT INTO users (email, password_hash, display_name)
+       VALUES ($1, $2, $3)
+       RETURNING id, email, display_name, spoken_language`,
+      [email, passwordHash, displayName.slice(0, 80)]
+    );
+    user = rows[0];
+  }
+
+  await pool.query(
+    `INSERT INTO oauth_identities (provider, provider_user_id, user_id, email)
+     VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+    [provider, providerUserId, user.id, email]
+  );
+  return user;
+}

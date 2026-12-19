@@ -1,4 +1,22 @@
-import { apiFetch } from "./api.js";
+import { apiFetch, API_BASE } from "./api.js";
+
+// Plain navigation links, not fetches — clicking one takes the whole
+// browser to the backend, which redirects to Google/Microsoft's own login
+// page. `next` (a deep-link target, e.g. "join this call") rides along
+// through the state token and comes back on the final redirect.
+export function oauthStartUrl(provider, next) {
+  const q = next ? `?next=${encodeURIComponent(next)}` : "";
+  return `${API_BASE}/api/auth/${provider}/start${q}`;
+}
+
+// Called once on app load if the URL carries ?oauth=... (see Home.jsx) —
+// that query value is the same {token, user} shape register/login already
+// return, so this just reuses the same storage path.
+export function completeOAuth(raw) {
+  const data = JSON.parse(raw);
+  store(data);
+  return data;
+}
 
 export async function register({ email, password, displayName, spokenLanguage }) {
   const data = await apiFetch("/api/auth/register", {

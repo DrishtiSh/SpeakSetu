@@ -1,4 +1,4 @@
-const API_BASE = import.meta.env.VITE_API_BASE ?? "http://localhost:4000";
+export const API_BASE = import.meta.env.VITE_API_BASE ?? "http://localhost:4000";
 
 // Paths where a 401 is a normal "wrong credentials" response, not an expired
 // session — don't wipe storage or redirect for these.

@@ -1,11 +1,19 @@
-import { useEffect, useRef, useState } from "react";
-import { Search, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Search, X, Mail } from "lucide-react";
 import { apiFetch } from "../../lib/api.js";
 
-// Debounced "invite people" search-and-pick field: types a name or exact
-// email, picks from matching SpeakSetu accounts, selections show as
-// removable chips. Full keyboard support: arrow keys move through results,
-// Enter picks the highlighted one, Escape closes the list.
+// Deliberately simple, same as the backend's — just enough to decide
+// whether to offer "invite by email" for the current query, not full
+// RFC 5322 validation.
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Debounced "invite people" search-and-pick field: types a name to find an
+// existing SpeakSetu account, or a full email — which can either match an
+// existing account or, if it doesn't, be added as a bare-email invite (that
+// person gets an email even with no account yet). Selections show as
+// removable chips: a small mail icon marks the email-only ones. Full
+// keyboard support: arrow keys move through results, Enter picks the
+// highlighted one, Escape closes the list.
 export default function ParticipantPicker({ selected, onChange }) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState([]);
@@ -24,7 +32,7 @@ export default function ParticipantPicker({ selected, onChange }) {
     timeoutRef.current = setTimeout(() => {
       apiFetch(`/api/users/search?q=${encodeURIComponent(query.trim())}`)
         .then((users) => {
-          setResults(users.filter((u) => !selected.some((s) => s.id === u.id)));
+          setResults(users.filter((u) => !selected.some((s) => s.kind === "user" && s.id === u.id)));
           setActiveIndex(-1);
         })
         .catch(() => setResults([]));
@@ -32,29 +40,51 @@ export default function ParticipantPicker({ selected, onChange }) {
     return () => clearTimeout(timeoutRef.current);
   }, [query, selected]);
 
+  // Offered as an extra option below the name-search results whenever the
+  // query is a full, valid-looking email that isn't already an exact match
+  // among `results` or already picked — covers someone with no account yet.
+  const trimmedQuery = query.trim().toLowerCase();
+  const emailOption = useMemo(() => {
+    if (!EMAIL_RE.test(trimmedQuery)) return null;
+    if (results.some((u) => u.display_name?.toLowerCase() === trimmedQuery)) return null;
+    if (selected.some((s) => (s.kind === "email" ? s.email : null) === trimmedQuery)) return null;
+    return trimmedQuery;
+  }, [trimmedQuery, results, selected]);
+
   function addUser(user) {
-    onChange([...selected, user]);
+    onChange([...selected, { kind: "user", id: user.id, display_name: user.display_name }]);
     setQuery("");
     setResults([]);
     setOpen(false);
     setActiveIndex(-1);
   }
 
-  function removeUser(id) {
-    onChange(selected.filter((u) => u.id !== id));
+  function addEmail(email) {
+    onChange([...selected, { kind: "email", email }]);
+    setQuery("");
+    setResults([]);
+    setOpen(false);
+    setActiveIndex(-1);
   }
 
+  function removeAt(index) {
+    onChange(selected.filter((_, i) => i !== index));
+  }
+
+  const optionCount = results.length + (emailOption ? 1 : 0);
+
   function onKeyDown(e) {
-    if (!open || results.length === 0) return;
+    if (!open || optionCount === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setActiveIndex((i) => (i + 1) % results.length);
+      setActiveIndex((i) => (i + 1) % optionCount);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setActiveIndex((i) => (i <= 0 ? results.length - 1 : i - 1));
+      setActiveIndex((i) => (i <= 0 ? optionCount - 1 : i - 1));
     } else if (e.key === "Enter" && activeIndex >= 0) {
       e.preventDefault();
-      addUser(results[activeIndex]);
+      if (activeIndex < results.length) addUser(results[activeIndex]);
+      else if (emailOption) addEmail(emailOption);
     } else if (e.key === "Escape") {
       setOpen(false);
     }
@@ -82,14 +112,14 @@ export default function ParticipantPicker({ selected, onChange }) {
           onFocus={() => setOpen(true)}
           onBlur={() => setTimeout(() => setOpen(false), 150)}
           onKeyDown={onKeyDown}
-          placeholder="Name or exact email"
+          placeholder="Name, or a full email to invite anyone"
           className="w-full rounded-lg border border-ink-200 bg-white py-2.5 pl-10 pr-3 text-sm text-ink-900
             placeholder:text-ink-600 transition-shadow
             focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-100
             dark:border-ink-700 dark:bg-ink-800 dark:text-white dark:placeholder:text-ink-300
             dark:focus:border-brand-500 dark:focus:ring-brand-900/40"
         />
-        {open && results.length > 0 && (
+        {open && optionCount > 0 && (
           <div
             id={listboxId}
             role="listbox"
@@ -112,22 +142,42 @@ export default function ParticipantPicker({ selected, onChange }) {
                 <span className="font-medium text-ink-800 dark:text-ink-100">{u.display_name}</span>
               </button>
             ))}
+            {emailOption && (
+              <button
+                id={`${listboxId}-${results.length}`}
+                role="option"
+                aria-selected={activeIndex === results.length}
+                type="button"
+                onMouseEnter={() => setActiveIndex(results.length)}
+                onMouseDown={() => addEmail(emailOption)}
+                className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm ${
+                  activeIndex === results.length ? "bg-ink-50 dark:bg-ink-700" : ""
+                }`}
+              >
+                <Mail className="h-3.5 w-3.5 shrink-0 text-ink-600 dark:text-ink-400" aria-hidden="true" />
+                <span className="text-ink-800 dark:text-ink-100">
+                  Invite <span className="font-medium">{emailOption}</span> by email
+                </span>
+              </button>
+            )}
           </div>
         )}
       </div>
 
       {selected.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2">
-          {selected.map((u) => (
+          {selected.map((s, i) => (
             <span
-              key={u.id}
+              key={s.kind === "user" ? `user:${s.id}` : `email:${s.email}`}
               className="inline-flex items-center gap-1.5 rounded-full bg-brand-50 py-1 pl-3 pr-1.5 text-xs font-medium text-brand-700 dark:bg-brand-500/10 dark:text-brand-300"
+              title={s.kind === "email" ? "No SpeakSetu account yet — will get an emailed invite" : undefined}
             >
-              {u.display_name}
+              {s.kind === "email" && <Mail className="h-3 w-3 shrink-0" aria-hidden="true" />}
+              {s.kind === "user" ? s.display_name : s.email}
               <button
                 type="button"
-                onClick={() => removeUser(u.id)}
-                aria-label={`Remove ${u.display_name} from invite list`}
+                onClick={() => removeAt(i)}
+                aria-label={`Remove ${s.kind === "user" ? s.display_name : s.email} from invite list`}
                 className="rounded-full p-0.5 hover:bg-brand-100 dark:hover:bg-brand-500/20"
               >
                 <X className="h-3 w-3" aria-hidden="true" />

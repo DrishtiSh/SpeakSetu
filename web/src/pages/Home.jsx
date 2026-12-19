@@ -21,7 +21,17 @@ import {
   KeyRound,
   ChevronRight,
 } from "lucide-react";
-import { login, register, logout, getUser, getToken, forgotPassword, resetPassword } from "../lib/auth.js";
+import {
+  login,
+  register,
+  logout,
+  getUser,
+  getToken,
+  forgotPassword,
+  resetPassword,
+  oauthStartUrl,
+  completeOAuth,
+} from "../lib/auth.js";
 import { apiFetch } from "../lib/api.js";
 import { connectSocket } from "../lib/socket.js";
 import { downloadIcs } from "../lib/ics.js";
@@ -54,21 +64,40 @@ export default function Home() {
   const [params] = useSearchParams();
   const next = params.get("next");
   const resetToken = params.get("reset");
+  const oauthPayload = params.get("oauth");
   const [callEndedBanner, setCallEndedBanner] = useState(Boolean(params.get("callEnded")));
   const [sessionExpiredBanner, setSessionExpiredBanner] = useState(Boolean(params.get("sessionExpired")));
+  const [oauthErrorBanner, setOauthErrorBanner] = useState(Boolean(params.get("oauthError")));
 
-  // A deep link into a specific call, or an expired session, skips the
-  // marketing page entirely and goes straight to logging back in.
-  const [screen, setScreen] = useState(next || sessionExpiredBanner ? "auth" : "landing");
+  // A deep link into a specific call, an expired session, or a failed
+  // OAuth attempt skips the marketing page entirely and goes straight to
+  // logging back in.
+  const [screen, setScreen] = useState(next || sessionExpiredBanner || oauthErrorBanner ? "auth" : "landing");
   const [authMode, setAuthMode] = useState("login");
-
-  if (resetToken) {
-    return <ResetPasswordScreen token={resetToken} onDone={() => navigate("/")} />;
-  }
 
   function handleAuthed(authedUser) {
     setUser(authedUser);
     if (next) navigate(next);
+  }
+
+  // Lands here once after the Google/Microsoft redirect round trip — the
+  // backend's callback put {token, user} straight in the URL (see
+  // web/src/lib/auth.js's oauthStartUrl/completeOAuth). Consume it once and
+  // scrub it from the address bar; it's a signed token, not something that
+  // should linger in browser history.
+  useEffect(() => {
+    if (!oauthPayload) return;
+    try {
+      const { user: authedUser } = completeOAuth(oauthPayload);
+      handleAuthed(authedUser);
+    } finally {
+      if (!next) navigate("/", { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [oauthPayload]);
+
+  if (resetToken) {
+    return <ResetPasswordScreen token={resetToken} onDone={() => navigate("/")} />;
   }
 
   function openAuth(mode) {
@@ -76,14 +105,21 @@ export default function Home() {
     setScreen("auth");
   }
 
-  const banner = (callEndedBanner || sessionExpiredBanner) && (
+  const banner = (callEndedBanner || sessionExpiredBanner || oauthErrorBanner) && (
     <div className="flex items-center justify-between gap-3 bg-ink-900 px-6 py-2.5 text-sm text-white">
-      <span>{sessionExpiredBanner ? "Your session expired — log in again to continue." : "The host ended the call."}</span>
+      <span>
+        {oauthErrorBanner
+          ? "That sign-in didn't go through. Try again, or use your email and password."
+          : sessionExpiredBanner
+            ? "Your session expired — log in again to continue."
+            : "The host ended the call."}
+      </span>
       <button
         type="button"
         onClick={() => {
           setCallEndedBanner(false);
           setSessionExpiredBanner(false);
+          setOauthErrorBanner(false);
         }}
         aria-label="Dismiss"
         className="shrink-0 rounded-full p-1 hover:bg-white/10"
@@ -122,6 +158,42 @@ export default function Home() {
       {banner}
       <Landing onGetStarted={() => openAuth("register")} onLogin={() => openAuth("login")} />
     </>
+  );
+}
+
+// lucide-react has no brand marks — these are the standard, officially
+// provided four-color Google "G" and four-pane Microsoft logos.
+function GoogleIcon(props) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" {...props}>
+      <path
+        fill="#4285F4"
+        d="M23.52 12.27c0-.85-.08-1.67-.22-2.45H12v4.64h6.47a5.54 5.54 0 0 1-2.4 3.64v2.99h3.86c2.26-2.08 3.56-5.15 3.56-8.82Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.86-2.99c-1.07.72-2.45 1.15-4.07 1.15-3.13 0-5.78-2.11-6.73-4.96H1.27v3.09A11.99 11.99 0 0 0 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.27 14.29A7.2 7.2 0 0 1 4.89 12c0-.8.14-1.57.38-2.29V6.62H1.27A11.99 11.99 0 0 0 0 12c0 1.93.46 3.76 1.27 5.38l4-3.09Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.76 0 3.35.6 4.59 1.79l3.44-3.44C17.94 1.19 15.24 0 12 0 7.31 0 3.26 2.69 1.27 6.62l4 3.09C6.22 6.86 8.87 4.75 12 4.75Z"
+      />
+    </svg>
+  );
+}
+
+function MicrosoftIcon(props) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" {...props}>
+      <rect x="1" y="1" width="10.4" height="10.4" fill="#F25022" />
+      <rect x="12.6" y="1" width="10.4" height="10.4" fill="#7FBA00" />
+      <rect x="1" y="12.6" width="10.4" height="10.4" fill="#00A4EF" />
+      <rect x="12.6" y="12.6" width="10.4" height="10.4" fill="#FFB900" />
+    </svg>
   );
 }
 
@@ -323,6 +395,26 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
               {mode === "login" ? "Log in" : "Create account"}
             </Button>
           </form>
+          )}
+
+          {!forgotOpen && (
+            <>
+              <div className="my-5 flex items-center gap-3">
+                <div className="h-px flex-1 bg-ink-200 dark:bg-ink-700" />
+                <span className="text-xs font-medium uppercase tracking-wide text-ink-600 dark:text-ink-400">or</span>
+                <div className="h-px flex-1 bg-ink-200 dark:bg-ink-700" />
+              </div>
+              <div className="space-y-2.5">
+                <Button href={oauthStartUrl("google", next)} variant="secondary" size="lg" className="w-full">
+                  <GoogleIcon className="h-4 w-4" />
+                  Continue with Google
+                </Button>
+                <Button href={oauthStartUrl("microsoft", next)} variant="secondary" size="lg" className="w-full">
+                  <MicrosoftIcon className="h-4 w-4" />
+                  Continue with Microsoft
+                </Button>
+              </div>
+            </>
           )}
 
           {!forgotOpen && (
@@ -932,7 +1024,8 @@ function StartCallCard({ onCreated }) {
           title,
           scheduledFor,
           requireAdmission,
-          participantIds: participants.map((p) => p.id),
+          participantIds: participants.filter((p) => p.kind === "user").map((p) => p.id),
+          inviteEmails: participants.filter((p) => p.kind === "email").map((p) => p.email),
         }),
       });
       setCreatedRoom(room);
@@ -976,7 +1069,7 @@ function StartCallCard({ onCreated }) {
         )}
         {invited.length > 0 && (
           <p className="mt-2 text-xs text-ink-600 dark:text-ink-400">
-            Invited: {invited.map((p) => p.display_name).join(", ")}
+            Invited: {invited.map((p) => (p.kind === "user" ? p.display_name : p.email)).join(", ")}
           </p>
         )}
         <div className="mt-4 flex gap-3">

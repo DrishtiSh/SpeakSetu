@@ -4,11 +4,17 @@ import { AccessToken } from "livekit-server-sdk";
 
 import { pool } from "../db/pool.js";
 import { requireAuth } from "../auth.js";
-import { isUuid } from "../lib/validate.js";
+import { isUuid, isEmail } from "../lib/validate.js";
 import { getIo } from "../io.js";
+import { sendMail } from "../mailer.js";
 
 export const roomsRouter = Router();
 roomsRouter.use(requireAuth);
+
+// Caps how many bare-email invites one request can create — the route is
+// already behind requireAuth, so this is a mild backstop against someone
+// using the invite box to mail-bomb a long list, not the main defense.
+const MAX_INVITE_EMAILS = 20;
 
 // Every :id below is a room id — reject non-UUID-shaped ones up front so a
 // mistyped link (e.g. /rooms/abc/lobby) gets a clean 404 instead of an
@@ -18,9 +24,9 @@ roomsRouter.param("id", (req, res, next, id) => {
   next();
 });
 
-// POST /api/rooms -> { title, scheduledFor?, requireAdmission?, participantIds? } => room
+// POST /api/rooms -> { title, scheduledFor?, requireAdmission?, participantIds?, inviteEmails? } => room
 roomsRouter.post("/", async (req, res) => {
-  const { title, scheduledFor, requireAdmission, participantIds } = req.body ?? {};
+  const { title, scheduledFor, requireAdmission, participantIds, inviteEmails } = req.body ?? {};
   if (!title || typeof title !== "string" || !title.trim()) {
     return res.status(400).json({ error: "call_name_required" });
   }
@@ -42,6 +48,12 @@ roomsRouter.post("/", async (req, res) => {
   );
   const room = rows[0];
 
+  // Collects everyone who ends up invited this request — by resolved
+  // account (gets the real-time in-app push too) or by bare email (gets
+  // only the email, since there's no account to push to yet).
+  const invitedUserIds = new Set();
+  const bareEmailInvites = [];
+
   if (Array.isArray(participantIds) && participantIds.length > 0) {
     // SELECT ... FROM users WHERE id = ANY(...) both validates the ids are
     // real users and drops any bogus ones; excludes the host just in case.
@@ -52,42 +64,118 @@ roomsRouter.post("/", async (req, res) => {
        RETURNING user_id`,
       [room.id, req.user.id, participantIds]
     );
+    for (const { user_id: inviteeId } of invited) invitedUserIds.add(inviteeId);
+  }
 
-    // Real-time "you've been invited" — every connected socket joins a
-    // per-user room (sockets/index.js), so a REST route can reach them too.
-    const io = getIo();
-    if (io && invited.length > 0) {
-      // req.user.displayName comes from the login token, which goes stale
-      // after a rename — read the host's current name instead.
-      const { rows: hostRows } = await pool.query("SELECT display_name FROM users WHERE id = $1", [req.user.id]);
-      const hostDisplayName = hostRows[0]?.display_name ?? req.user.displayName;
-      for (const { user_id: inviteeId } of invited) {
-        io.to(`user:${inviteeId}`).emit("invited", {
-          roomId: room.id,
-          title: room.title,
-          hostDisplayName,
-          scheduledFor: room.scheduled_for,
-        });
+  if (Array.isArray(inviteEmails) && inviteEmails.length > 0) {
+    const cleaned = [
+      ...new Set(
+        inviteEmails
+          .filter((e) => typeof e === "string")
+          .map((e) => e.trim().toLowerCase())
+          .filter((e) => isEmail(e) && e !== req.user.email)
+      ),
+    ].slice(0, MAX_INVITE_EMAILS);
+
+    if (cleaned.length > 0) {
+      // A typed email that already belongs to a SpeakSetu account is
+      // treated exactly like a name-picked invite (room_invites, in-app
+      // push) rather than the bare-email path below — the account already
+      // exists, so there's a user_id to invite properly.
+      const { rows: matchedUsers } = await pool.query(
+        "SELECT id, email FROM users WHERE email = ANY($1::text[]) AND is_guest = false AND id != $2",
+        [cleaned, req.user.id]
+      );
+      if (matchedUsers.length > 0) {
+        const { rows: invited } = await pool.query(
+          `INSERT INTO room_invites (room_id, user_id, invited_by)
+           SELECT $1, u.id, $2 FROM users u WHERE u.id = ANY($3::uuid[])
+           ON CONFLICT DO NOTHING
+           RETURNING user_id`,
+          [room.id, req.user.id, matchedUsers.map((u) => u.id)]
+        );
+        for (const { user_id: inviteeId } of invited) invitedUserIds.add(inviteeId);
       }
+
+      const matchedEmails = new Set(matchedUsers.map((u) => u.email));
+      const unmatched = cleaned.filter((e) => !matchedEmails.has(e));
+      if (unmatched.length > 0) {
+        await pool.query(
+          `INSERT INTO room_email_invites (room_id, email, invited_by)
+           SELECT $1, e, $2 FROM unnest($3::text[]) AS e
+           ON CONFLICT DO NOTHING`,
+          [room.id, req.user.id, unmatched]
+        );
+        bareEmailInvites.push(...unmatched);
+      }
+    }
+  }
+
+  if (invitedUserIds.size > 0 || bareEmailInvites.length > 0) {
+    // req.user.displayName comes from the login token, which goes stale
+    // after a rename — read the host's current name instead.
+    const { rows: hostRows } = await pool.query("SELECT display_name FROM users WHERE id = $1", [req.user.id]);
+    const hostDisplayName = hostRows[0]?.display_name ?? req.user.displayName;
+    const joinUrl = `${process.env.CORS_ORIGIN ?? "http://localhost:5173"}/rooms/${room.id}/lobby`;
+    const whenLine = room.scheduled_for ? `\n\nScheduled for ${new Date(room.scheduled_for).toLocaleString()}.` : "";
+    const mailBody = (name) =>
+      `Hi${name ? ` ${name}` : ""},\n\n${hostDisplayName} invited you to join "${room.title}" on SpeakSetu.\n\nJoin here: ${joinUrl}${whenLine}`;
+    const mailSubject = `${hostDisplayName} invited you to "${room.title}"`;
+
+    const sends = bareEmailInvites.map((email) => sendMail({ to: email, subject: mailSubject, text: mailBody() }));
+
+    if (invitedUserIds.size > 0) {
+      // Real-time "you've been invited" — every connected socket joins a
+      // per-user room (sockets/index.js), so a REST route can reach them
+      // too — plus an email, same as a bare-email invite gets.
+      const io = getIo();
+      const { rows: invitedUsers } = await pool.query(
+        "SELECT id, email, display_name FROM users WHERE id = ANY($1::uuid[])",
+        [[...invitedUserIds]]
+      );
+      for (const u of invitedUsers) {
+        if (io) {
+          io.to(`user:${u.id}`).emit("invited", {
+            roomId: room.id,
+            title: room.title,
+            hostDisplayName,
+            scheduledFor: room.scheduled_for,
+          });
+        }
+        sends.push(sendMail({ to: u.email, subject: mailSubject, text: mailBody(u.display_name) }));
+      }
+    }
+
+    // The room's already created at this point — a bad address or a flaky
+    // SMTP server shouldn't turn into a 500 for a call that exists fine.
+    const results = await Promise.allSettled(sends);
+    for (const r of results) {
+      if (r.status === "rejected") console.error("[rooms] invite email failed:", r.reason);
     }
   }
 
   res.status(201).json(room);
 });
 
-// GET /api/rooms -> rooms I host, am invited to, or have joined before
+// GET /api/rooms -> rooms I host, am invited to (by id or, having since
+// registered, by a bare email invite), or have joined before
 roomsRouter.get("/", async (req, res) => {
   const { rows } = await pool.query(
     `SELECT r.id, r.title, r.status, r.scheduled_for, r.require_admission, r.created_at, r.ended_at,
             (r.host_id = $1) AS is_host, h.display_name AS host_display_name,
-            EXISTS (SELECT 1 FROM room_invites ri WHERE ri.room_id = r.id AND ri.user_id = $1) AS is_invited
+            EXISTS (
+              SELECT 1 FROM room_invites ri WHERE ri.room_id = r.id AND ri.user_id = $1
+              UNION
+              SELECT 1 FROM room_email_invites rei WHERE rei.room_id = r.id AND rei.email = $2
+            ) AS is_invited
      FROM rooms r
      JOIN users h ON h.id = r.host_id
      WHERE r.host_id = $1
         OR EXISTS (SELECT 1 FROM room_invites ri WHERE ri.room_id = r.id AND ri.user_id = $1)
+        OR EXISTS (SELECT 1 FROM room_email_invites rei WHERE rei.room_id = r.id AND rei.email = $2)
         OR EXISTS (SELECT 1 FROM room_participants rp WHERE rp.room_id = r.id AND rp.user_id = $1)
      ORDER BY r.created_at DESC`,
-    [req.user.id]
+    [req.user.id, req.user.email]
   );
   res.json(rows);
 });
