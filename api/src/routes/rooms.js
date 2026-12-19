@@ -10,6 +10,7 @@ import { getIo } from "../io.js";
 import { sendMail } from "../mailer.js";
 import { refreshAccessToken, createCalendarEvent } from "../oauth/providers.js";
 import { encryptToken, decryptToken } from "../lib/crypto.js";
+import { frontendOrigin } from "../lib/env.js";
 
 export const roomsRouter = Router();
 roomsRouter.use(requireAuth);
@@ -194,7 +195,7 @@ roomsRouter.post("/", createRoomLimiter, async (req, res) => {
     // after a rename — read the host's current name instead.
     const { rows: hostRows } = await pool.query("SELECT display_name FROM users WHERE id = $1", [req.user.id]);
     const hostDisplayName = hostRows[0]?.display_name ?? req.user.displayName;
-    const joinUrl = `${process.env.CORS_ORIGIN ?? "http://localhost:5173"}/rooms/${room.id}/lobby`;
+    const joinUrl = `${frontendOrigin()}/rooms/${room.id}/lobby`;
     const whenLine = room.scheduled_for ? `\n\nScheduled for ${formatInviteTime(room.scheduled_for)}.` : "";
     const mailBody = (name) =>
       `Hi${name ? ` ${name}` : ""},\n\n${hostDisplayName} invited you to join "${room.title}" on SpeakSetu.\n\nJoin here: ${joinUrl}${whenLine}`;

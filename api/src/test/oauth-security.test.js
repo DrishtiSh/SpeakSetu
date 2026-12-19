@@ -35,9 +35,12 @@ import "dotenv/config";
 
 import { pool } from "../db/pool.js";
 import { signResetToken } from "../auth.js";
+import { frontendOrigin } from "../lib/env.js";
 
 const API = process.env.API_BASE_URL ?? "http://localhost:4000";
-const FRONTEND_ORIGIN = process.env.CORS_ORIGIN ?? "http://localhost:5173";
+// Same helper the server uses, so this matches what the server actually
+// expects even if CORS_ORIGIN is ever set with a trailing slash.
+const FRONTEND_ORIGIN = frontendOrigin();
 
 // An idle pg Pool keeps the process alive — without this, `node --test`
 // never exits on its own once the tests finish.

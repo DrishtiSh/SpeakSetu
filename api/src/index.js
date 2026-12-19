@@ -20,6 +20,7 @@ import { webhooksRouter } from "./routes/webhooks.js";
 import { registerSockets, subscribeToCaptions } from "./sockets/index.js";
 import { setIo } from "./io.js";
 import { cleanupOldGuestAccounts } from "./jobs/cleanupGuests.js";
+import { frontendOrigin } from "./lib/env.js";
 
 const REQUIRED_ENV = [
   "JWT_SECRET",
@@ -36,7 +37,7 @@ if (missing.length > 0) {
 }
 
 const app = express();
-app.use(cors({ origin: process.env.CORS_ORIGIN ?? "http://localhost:5173" }));
+app.use(cors({ origin: frontendOrigin() }));
 
 // Mounted ahead of express.json(): LiveKit signs the raw request body, and
 // the webhook route parses it itself (see routes/webhooks.js) — by the time
@@ -113,7 +114,7 @@ app.use((err, req, res, next) => {
 
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: process.env.CORS_ORIGIN ?? "http://localhost:5173" },
+  cors: { origin: frontendOrigin() },
 });
 io.adapter(createAdapter(pubClient, subClient));
 setIo(io);

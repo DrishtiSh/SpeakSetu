@@ -20,6 +20,7 @@ import { sendMail } from "../mailer.js";
 import { PROVIDERS, isOauthConfigured, getAuthorizeUrl, exchangeCode, exchangeCodeForProfile } from "../oauth/providers.js";
 import { setOauthCsrfCookie, readOauthCsrfCookie, clearOauthCsrfCookie } from "../lib/cookies.js";
 import { encryptToken, isTokenEncryptionConfigured } from "../lib/crypto.js";
+import { frontendOrigin } from "../lib/env.js";
 
 const SPOKEN_LANGUAGES = ["en", "hi"];
 
@@ -115,7 +116,7 @@ authRouter.post("/forgot-password", async (req, res) => {
     const user = rows[0];
     if (user) {
       const token = signResetToken(user);
-      const resetUrl = `${process.env.CORS_ORIGIN ?? "http://localhost:5173"}/?reset=${encodeURIComponent(token)}`;
+      const resetUrl = `${frontendOrigin()}/?reset=${encodeURIComponent(token)}`;
       await sendMail({
         to: user.email,
         subject: "Reset your SpeakSetu password",
@@ -208,7 +209,7 @@ authRouter.get("/:provider/start", (req, res) => {
 // attacker can put in a link for someone else's browser to submit.
 authRouter.post("/:provider/begin", express.urlencoded({ extended: false }), async (req, res) => {
   const { provider } = req.params;
-  const frontendUrl = process.env.CORS_ORIGIN ?? "http://localhost:5173";
+  const frontendUrl = frontendOrigin();
   const { token, purpose } = req.body ?? {};
   const calendar = purpose === "calendar_connect";
   const errUrl =
@@ -258,7 +259,7 @@ authRouter.post("/:provider/begin", express.urlencoded({ extended: false }), asy
 authRouter.get("/:provider/callback", async (req, res) => {
   const { provider } = req.params;
   const { code, state, error } = req.query;
-  const frontendUrl = process.env.CORS_ORIGIN ?? "http://localhost:5173";
+  const frontendUrl = frontendOrigin();
 
   if (!PROVIDERS[provider] || error || !code || !state) {
     return res.redirect(`${frontendUrl}/?oauthError=1`);
