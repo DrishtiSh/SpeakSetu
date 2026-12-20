@@ -58,6 +58,7 @@ import { connectSocket } from "../lib/socket.js";
 import { playChime } from "../lib/chime.js";
 import { usePageTitle } from "../lib/usePageTitle.js";
 import { loadPreflight, savePreflight } from "../lib/preflight.js";
+import { displayCaptionText } from "../lib/transliterate.js";
 import Logo from "../components/Logo.jsx";
 import Button from "../components/ui/Button.jsx";
 import Badge from "../components/ui/Badge.jsx";
@@ -77,6 +78,11 @@ function getTabId() {
   return id;
 }
 
+function hasVoiceForLang(bcp47Prefix) {
+  if (!("speechSynthesis" in window)) return false;
+  return window.speechSynthesis.getVoices().some((v) => v.lang.toLowerCase().startsWith(bcp47Prefix));
+}
+
 export default function Call() {
   const { roomId } = useParams();
   const navigate = useNavigate();
@@ -85,6 +91,7 @@ export default function Call() {
   const readAloudRef = useRef(true);
   const participantsRef = useRef([]); // kept in sync below, for the caption handler's stale closure
   const captionsOnRef = useRef(true);
+  const captionScriptRef = useRef("devanagari"); // kept in sync below, for the caption handler's stale closure
 
   const [room, setRoom] = useState(null);
   const [connection, setConnection] = useState(null); // { token, url }
@@ -116,12 +123,17 @@ export default function Call() {
   const [viewMode, setViewMode] = useState("grid"); // "grid" | "speaker"
   const [pinnedIdentity, setPinnedIdentity] = useState(null);
   const [floatingReactions, setFloatingReactions] = useState([]);
-  const [captions, setCaptions] = useState({}); // speakerId -> { text, isFinal }
+  const [captions, setCaptions] = useState({}); // speakerId -> { text, isFinal, lang }
   const captionTimersRef = useRef({}); // speakerId -> timeout id, clears a stale caption
   // Seeded from the Account page's saved caption_settings (fetched below),
   // then freely toggled/resized for just this call via the CC button.
   const [captionsOn, setCaptionsOn] = useState(true);
   const [captionTextSize, setCaptionTextSize] = useState("md"); // "sm" | "md" | "lg"
+  const [captionScript, setCaptionScript] = useState("devanagari"); // "devanagari" | "latin" — how I read Hindi/Hinglish captions
+  // What *I* speak on this call — seeded from the account default, changeable
+  // just for this call from the caption-settings panel. Sent to the server
+  // (set_language) so captions/agent.py picks the right STT engine for me.
+  const [speakingLanguage, setSpeakingLanguage] = useState("en");
 
   const isHost = room && user && room.host_id === user.id;
   const me = participants.find((p) => p.userId === user?.id);
@@ -135,6 +147,14 @@ export default function Call() {
   }, [readAloud]);
 
   useEffect(() => {
+    // Chrome returns an empty voice list on the very first call until the
+    // "voiceschanged" event fires once — calling it here, well before any
+    // typed-speech message could arrive, avoids hasVoiceForLang wrongly
+    // reporting no Hindi voice just because nothing had primed the list yet.
+    if ("speechSynthesis" in window) window.speechSynthesis.getVoices();
+  }, []);
+
+  useEffect(() => {
     participantsRef.current = participants;
   }, [participants]);
 
@@ -143,13 +163,31 @@ export default function Call() {
   }, [captionsOn]);
 
   useEffect(() => {
+    captionScriptRef.current = captionScript;
+  }, [captionScript]);
+
+  useEffect(() => {
     apiFetch("/api/account")
       .then((data) => {
         if (data.caption_settings?.enabled === false) setCaptionsOn(false);
         if (data.caption_settings?.textSize) setCaptionTextSize(data.caption_settings.textSize);
+        if (data.caption_settings?.script) setCaptionScript(data.caption_settings.script);
+        if (data.spoken_language) setSpeakingLanguage(data.spoken_language);
       })
-      .catch(() => {}); // defaults (on, "md") are a fine fallback if this fails
+      .catch(() => {}); // defaults (on, "md", devanagari, "en") are a fine fallback if this fails
   }, []);
+
+  // Tells captions/agent.py (via set_language) what I'm speaking, once we're
+  // actually admitted (connection becomes non-null) and again whenever I
+  // change it from the caption-settings panel. Whichever of the admission
+  // or the account fetch above finishes first, the other firing afterward
+  // re-sends this with the now-current value — see set_language's handler
+  // in sockets/index.js for why a stale value here just gets corrected on
+  // the speaker's very next caption segment, not stuck for the whole call.
+  useEffect(() => {
+    if (!connection) return;
+    socketRef.current?.emit("set_language", { language: speakingLanguage, script: captionScript });
+  }, [connection, speakingLanguage]);
 
   function announce(text) {
     setLiveMessage(text);
@@ -181,7 +219,12 @@ export default function Call() {
       }
       if (kind === "typed_speech" && readAloudRef.current && msg.userId !== user?.id && "speechSynthesis" in window) {
         const utterance = new SpeechSynthesisUtterance(msg.text);
-        utterance.lang = msg.lang === "hi" ? "hi-IN" : "en-US";
+        // Falls back to an English voice if the device has no Hindi voice
+        // installed, rather than silently saying nothing: most browsers
+        // either stay mute or pick an unrelated voice for a lang tag with
+        // no matching installed voice.
+        const wantsHindi = msg.lang === "hi" || msg.lang === "hinglish";
+        utterance.lang = wantsHindi && hasVoiceForLang("hi") ? "hi-IN" : "en-US";
         window.speechSynthesis.speak(utterance);
       }
     }
@@ -269,7 +312,7 @@ export default function Call() {
     });
 
     socket.on("caption", (c) => {
-      setCaptions((prev) => ({ ...prev, [c.speakerId]: { text: c.text, isFinal: c.isFinal } }));
+      setCaptions((prev) => ({ ...prev, [c.speakerId]: { text: c.text, isFinal: c.isFinal, lang: c.lang } }));
 
       // Screen readers get only finished lines, once, via the existing
       // hidden live region — the visible caption box itself isn't a live
@@ -277,7 +320,7 @@ export default function Call() {
       // flood a screen reader with half-finished sentences).
       if (c.isFinal && captionsOnRef.current) {
         const name = participantsRef.current.find((p) => p.userId === c.speakerId)?.displayName ?? "Someone";
-        announce(`${name}: ${c.text}`);
+        announce(`${name}: ${displayCaptionText(c.text, c.lang, captionScriptRef.current)}`);
       }
 
       // Clears this speaker's line a few seconds after their last update —
@@ -727,7 +770,7 @@ export default function Call() {
                 className={`flex max-h-[4.5em] w-full max-w-xl flex-col justify-end overflow-hidden rounded-lg bg-ink-950/80 px-3 py-1.5 shadow-soft ${CAPTION_TEXT_SIZE_CLASSES[captionTextSize]}`}
               >
                 <p className={`leading-snug text-white ${c.isFinal ? "" : "italic opacity-80"}`}>
-                  <span className="font-medium">{name}:</span> {c.text}
+                  <span className="font-medium">{name}:</span> {displayCaptionText(c.text, c.lang, captionScript)}
                 </p>
               </div>
             );
@@ -930,6 +973,44 @@ export default function Call() {
                   </button>
                 ))}
               </div>
+            </div>
+            <div>
+              <p className="mb-1.5 text-sm text-ink-200">Language you're speaking</p>
+              <div className="flex gap-1.5">
+                {["en", "hi", "hinglish"].map((lang) => (
+                  <button
+                    key={lang}
+                    type="button"
+                    aria-pressed={speakingLanguage === lang}
+                    onClick={() => setSpeakingLanguage(lang)}
+                    className={`flex-1 rounded-lg px-2 py-1.5 text-sm font-medium ${
+                      speakingLanguage === lang ? "bg-brand-500 text-white" : "bg-white/10 text-ink-200 hover:bg-white/20"
+                    }`}
+                  >
+                    {{ en: "English", hi: "Hindi", hinglish: "Hinglish" }[lang]}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1.5 text-xs text-ink-400">Used to caption your own voice.</p>
+            </div>
+            <div>
+              <p className="mb-1.5 text-sm text-ink-200">Script for Hindi/Hinglish captions</p>
+              <div className="flex gap-1.5">
+                {["devanagari", "latin"].map((script) => (
+                  <button
+                    key={script}
+                    type="button"
+                    aria-pressed={captionScript === script}
+                    onClick={() => setCaptionScript(script)}
+                    className={`flex-1 rounded-lg px-2 py-1.5 text-sm font-medium ${
+                      captionScript === script ? "bg-brand-500 text-white" : "bg-white/10 text-ink-200 hover:bg-white/20"
+                    }`}
+                  >
+                    {{ devanagari: "देवनागरी", latin: "Latin" }[script]}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1.5 text-xs text-ink-400">Applies to anyone's Hindi/Hinglish captions, for you only.</p>
             </div>
           </div>
         </FloatingPanel>

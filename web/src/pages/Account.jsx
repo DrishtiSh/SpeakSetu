@@ -70,6 +70,7 @@ function ProfileCard() {
   const [captionLanguage, setCaptionLanguage] = useState("en");
   const [captionsEnabled, setCaptionsEnabled] = useState(true);
   const [captionTextSize, setCaptionTextSize] = useState("md");
+  const [captionScript, setCaptionScript] = useState("devanagari");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [saved, setSaved] = useState(false);
@@ -84,6 +85,7 @@ function ProfileCard() {
         setCaptionLanguage(data.caption_settings?.language ?? data.spoken_language ?? "en");
         setCaptionsEnabled(data.caption_settings?.enabled ?? true);
         setCaptionTextSize(data.caption_settings?.textSize ?? "md");
+        setCaptionScript(data.caption_settings?.script ?? "devanagari");
       })
       .catch(() => setLoadError(true))
       .finally(() => setLoading(false));
@@ -105,7 +107,12 @@ function ProfileCard() {
         body: JSON.stringify({
           displayName,
           spokenLanguage,
-          captionSettings: { language: captionLanguage, enabled: captionsEnabled, textSize: captionTextSize },
+          captionSettings: {
+            language: captionLanguage,
+            enabled: captionsEnabled,
+            textSize: captionTextSize,
+            script: captionScript,
+          },
         }),
       });
       const stored = getUser();
@@ -151,11 +158,26 @@ function ProfileCard() {
         <Select label="Language you speak on calls" value={spokenLanguage} onChange={(e) => setSpokenLanguage(e.target.value)}>
           <option value="en">English</option>
           <option value="hi">Hindi</option>
+          <option value="hinglish">Hinglish</option>
         </Select>
         <Select label="Caption language" value={captionLanguage} onChange={(e) => setCaptionLanguage(e.target.value)}>
           <option value="en">English</option>
           <option value="hi">Hindi</option>
+          <option value="hinglish">Hinglish</option>
         </Select>
+        <div>
+          <Select
+            label="Script for Hindi/Hinglish captions"
+            value={captionScript}
+            onChange={(e) => setCaptionScript(e.target.value)}
+          >
+            <option value="devanagari">Devanagari (देवनागरी)</option>
+            <option value="latin">Latin (romanized)</option>
+          </Select>
+          <p className="mt-1.5 text-xs text-ink-600 dark:text-ink-400">
+            Applies to any Hindi/Hinglish caption you read in a call, whoever's speaking — romanization is approximate.
+          </p>
+        </div>
         <label className="flex items-center justify-between rounded-lg border border-ink-200 px-3 py-2 text-sm dark:border-ink-700">
           <span className="text-ink-600 dark:text-ink-300">Show live captions during calls</span>
           <button

@@ -4,6 +4,7 @@ import { FileText, ArrowLeft, Search, Download, Sparkles, AlertTriangle, CheckSq
 import { apiFetch, ApiError } from "../lib/api.js";
 import { formatWithZone } from "../lib/datetime.js";
 import { usePageTitle } from "../lib/usePageTitle.js";
+import { displayCaptionText } from "../lib/transliterate.js";
 import Card from "../components/ui/Card.jsx";
 import Input from "../components/ui/Input.jsx";
 import Logo from "../components/Logo.jsx";
@@ -13,8 +14,10 @@ function formatTime(iso) {
   return new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
-function downloadTranscript(room, entries) {
-  const lines = entries.map((e) => `[${formatTime(e.at)}] ${e.speakerName}: ${e.text}`);
+function downloadTranscript(room, entries, script) {
+  const lines = entries.map(
+    (e) => `[${formatTime(e.at)}] ${e.speakerName}: ${displayCaptionText(e.text, e.lang, script)}`
+  );
   const body = `${room.title}\n${lines.join("\n")}\n`;
   const blob = new Blob([body], { type: "text/plain;charset=utf-8" });
   const link = document.createElement("a");
@@ -35,6 +38,7 @@ export default function Transcript() {
   const [summary, setSummary] = useState(undefined); // undefined = not loaded yet, null = none available
   const [search, setSearch] = useState("");
   const [error, setError] = useState(null);
+  const [captionScript, setCaptionScript] = useState("devanagari"); // how I read Hindi/Hinglish text here
 
   useEffect(() => {
     Promise.all([apiFetch(`/api/rooms/${roomId}`), apiFetch(`/api/rooms/${roomId}/summary`)])
@@ -43,6 +47,11 @@ export default function Transcript() {
         setSummary(summaryData);
       })
       .catch((err) => setError(err instanceof ApiError ? err.message : "Something went wrong. Try again."));
+    apiFetch("/api/account")
+      .then((data) => {
+        if (data.caption_settings?.script) setCaptionScript(data.caption_settings.script);
+      })
+      .catch(() => {}); // devanagari default is a fine fallback if this fails
   }, [roomId]);
 
   useEffect(() => {
@@ -147,7 +156,7 @@ export default function Transcript() {
               />
               <button
                 type="button"
-                onClick={() => downloadTranscript(room, entries ?? [])}
+                onClick={() => downloadTranscript(room, entries ?? [], captionScript)}
                 disabled={!entries || entries.length === 0}
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-ink-200 px-3 py-2 text-sm font-medium text-ink-700 hover:bg-ink-100 disabled:opacity-50 dark:border-ink-700 dark:text-ink-200 dark:hover:bg-ink-800"
               >
@@ -171,7 +180,9 @@ export default function Transcript() {
                       <span className="font-medium text-ink-800 dark:text-ink-100">{e.speakerName}</span>
                       <span className="text-xs text-ink-600 dark:text-ink-400">{formatTime(e.at)}</span>
                     </div>
-                    <p className="mt-0.5 text-sm text-ink-700 dark:text-ink-200">{e.text}</p>
+                    <p className="mt-0.5 text-sm text-ink-700 dark:text-ink-200">
+                      {displayCaptionText(e.text, e.lang, captionScript)}
+                    </p>
                   </div>
                 ))
               )}

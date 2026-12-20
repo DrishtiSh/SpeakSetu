@@ -354,6 +354,7 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
                   >
                     <option value="en">English</option>
                     <option value="hi">Hindi</option>
+                    <option value="hinglish">Hinglish</option>
                   </Select>
                   <p className="mt-1.5 text-xs text-ink-600 dark:text-ink-400">Used for your captions</p>
                 </div>

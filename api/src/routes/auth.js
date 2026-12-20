@@ -21,8 +21,7 @@ import { PROVIDERS, isOauthConfigured, getAuthorizeUrl, exchangeCode, exchangeCo
 import { setOauthCsrfCookie, readOauthCsrfCookie, clearOauthCsrfCookie } from "../lib/cookies.js";
 import { encryptToken, isTokenEncryptionConfigured } from "../lib/crypto.js";
 import { frontendOrigin } from "../lib/env.js";
-
-const SPOKEN_LANGUAGES = ["en", "hi"];
+import { SPOKEN_LANGUAGES } from "../lib/languages.js";
 
 export const authRouter = Router();
 

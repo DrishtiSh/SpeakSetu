@@ -2,6 +2,7 @@ import { Router } from "express";
 import { pool } from "../db/pool.js";
 import { hashPassword, comparePassword, requireAuth, signToken } from "../auth.js";
 import { PROVIDERS } from "../oauth/providers.js";
+import { SPOKEN_LANGUAGES, CAPTION_SCRIPTS } from "../lib/languages.js";
 
 export const accountRouter = Router();
 accountRouter.use(requireAuth);
@@ -52,17 +53,20 @@ accountRouter.get("/", async (req, res) => {
   res.json(rows[0]);
 });
 
-const SPOKEN_LANGUAGES = ["en", "hi"];
 const CAPTION_TEXT_SIZES = ["sm", "md", "lg"];
 
 function isValidCaptionSettings(captionSettings) {
   if (captionSettings == null) return true;
   if (typeof captionSettings !== "object" || Array.isArray(captionSettings)) return false;
-  const { language, enabled, textSize, ...rest } = captionSettings;
+  const { language, enabled, textSize, script, ...rest } = captionSettings;
   if (Object.keys(rest).length > 0) return false;
   if (language !== undefined && !SPOKEN_LANGUAGES.includes(language)) return false;
   if (enabled !== undefined && typeof enabled !== "boolean") return false;
   if (textSize !== undefined && !CAPTION_TEXT_SIZES.includes(textSize)) return false;
+  // Which script to render Hindi/Hinglish captions/transcript text in —
+  // purely a client-side rendering choice (web/src/lib/transliterate.js),
+  // independent of what language the viewer themselves speaks.
+  if (script !== undefined && !CAPTION_SCRIPTS.includes(script)) return false;
   return true;
 }
 

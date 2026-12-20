@@ -5,12 +5,17 @@ Each person sends their own microphone track, so the engine always knows
 who is speaking and doesn't need to separate voices (see architecture doc).
 
 Step 1 proved the LiveKit -> Redis -> Socket.IO -> browser pipe end to end
-with fake caption text. Step 2 (this file, now): Silero VAD segments each
-speaker's audio on pauses, and faster-whisper (engines/whisper_engine.py)
-transcribes each segment — a short draft every couple of seconds while
-someone's still talking, then a final transcript once they pause, same
-segment_id so the browser replaces the draft in place. `lang` stays
-hardcoded "en" — language detection/switching is step 3.
+with fake caption text. Step 2: Silero VAD segments each speaker's audio on
+pauses, and an STT engine (engines/) transcribes each segment — a short
+draft every couple of seconds while someone's still talking, then a final
+transcript once they pause, same segment_id so the browser replaces the
+draft in place. Step 3 (this file, now): each speaker's own chosen language
+("en" / "hi" / "hinglish", set on the Account page or the in-call caption-
+settings panel) is relayed here over Redis by sockets/index.js's
+set_language handler and picked up by listen_for_language_updates below,
+which engines/__init__.py's EngineRouter then uses to pick Whisper (English,
+or Hindi/Hinglish with no Sarvam key configured) or Sarvam (Hindi/Hinglish,
+when SARVAM_API_KEY and STT_ENGINE=sarvam are set) per segment.
 
 Run with: python agent.py dev   (LiveKit Agents CLI; needs LIVEKIT_URL/KEY/SECRET)
 """
@@ -29,7 +34,7 @@ from livekit.agents import JobContext, JobProcess, WorkerOptions, cli
 from livekit.agents import vad as vad_module
 from livekit.plugins import silero
 
-from engines import get_engine
+from engines import build_engine
 
 load_dotenv()
 
@@ -39,7 +44,13 @@ REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
 # app's own room id), so the room is carried inside each message instead, and
 # the Node API looks up the real room id itself (see sockets/index.js).
 CAPTIONS_CHANNEL = "captions"
-STT_ENGINE = os.environ.get("STT_ENGINE", "faster_whisper")
+# The reverse direction: sockets/index.js's set_language handler publishes
+# here whenever a speaker picks/changes their language; see
+# listen_for_language_updates below.
+CAPTION_LANGUAGE_CHANNEL = "caption_languages"
+VALID_SPEAKER_LANGUAGES = {"en", "hi", "hinglish"}
+VALID_CAPTION_SCRIPTS = {"devanagari", "latin"}
+DEFAULT_LANGUAGE_PREF = {"language": "en", "script": "devanagari"}
 
 SAMPLE_RATE = 16000
 
@@ -76,7 +87,7 @@ def prewarm(proc: JobProcess):
     # Loaded once per worker process (not per room-join) and reused across
     # every job that process picks up — see WorkerOptions.prewarm_fnc.
     proc.userdata["vad"] = silero.VAD.load()
-    proc.userdata["engine"] = get_engine(STT_ENGINE)
+    proc.userdata["engine"] = build_engine()
 
 
 class FinalInProgressCounter:
@@ -123,6 +134,14 @@ async def entrypoint(ctx: JobContext):
     # second final is still using it.
     final_in_progress = FinalInProgressCounter()
     shutdown_task: asyncio.Task | None = None
+    # participant identity -> {"language", "script"}, kept current by
+    # listen_for_language_updates below. Read fresh by caption_speaker on
+    # every segment, so a language change picked mid-call applies to that
+    # speaker's very next draft/final rather than needing a rejoin.
+    speaker_languages: dict[str, dict] = {}
+    language_listener_task = asyncio.create_task(
+        listen_for_language_updates(redis_client, livekit_room, speaker_languages)
+    )
 
     def cancel_pending_shutdown():
         nonlocal shutdown_task
@@ -149,7 +168,9 @@ async def entrypoint(ctx: JobContext):
     def start_for(participant: rtc.RemoteParticipant, track: rtc.Track):
         if participant.identity not in tasks:
             tasks[participant.identity] = asyncio.create_task(
-                caption_speaker(participant, track, vad, engine, redis_client, livekit_room, final_in_progress)
+                caption_speaker(
+                    participant, track, vad, engine, redis_client, livekit_room, final_in_progress, speaker_languages
+                )
             )
 
     def stop_for(participant: rtc.RemoteParticipant):
@@ -203,6 +224,38 @@ async def entrypoint(ctx: JobContext):
                 start_for(participant, publication.track)
 
 
+async def listen_for_language_updates(redis_client, livekit_room: str, speaker_languages: dict):
+    """Keeps speaker_languages (shared with every caption_speaker task in
+    this room) in sync with whatever each person last picked, via Redis —
+    sockets/index.js's set_language handler publishes here on
+    CAPTION_LANGUAGE_CHANNEL. One fixed channel for every room, same reason
+    as CAPTIONS_CHANNEL above: this agent only knows the LiveKit room name.
+    """
+    pubsub = redis_client.pubsub()
+    await pubsub.subscribe(CAPTION_LANGUAGE_CHANNEL)
+    try:
+        async for message in pubsub.listen():
+            if message["type"] != "message":
+                continue
+            try:
+                payload = json.loads(message["data"])
+            except (TypeError, ValueError):
+                continue
+            if payload.get("livekitRoom") != livekit_room or not payload.get("speakerId"):
+                continue
+            language = payload.get("language")
+            script = payload.get("script")
+            speaker_languages[payload["speakerId"]] = {
+                "language": language if language in VALID_SPEAKER_LANGUAGES else "en",
+                "script": script if script in VALID_CAPTION_SCRIPTS else "devanagari",
+            }
+    except asyncio.CancelledError:
+        pass
+    finally:
+        await pubsub.unsubscribe(CAPTION_LANGUAGE_CHANNEL)
+        await pubsub.aclose()
+
+
 async def caption_speaker(
     participant: rtc.RemoteParticipant,
     track: rtc.Track,
@@ -211,6 +264,7 @@ async def caption_speaker(
     redis_client,
     livekit_room: str,
     final_in_progress: FinalInProgressCounter,
+    speaker_languages: dict,
 ):
     speaker_id = speaker_id_for(participant)
     audio_stream = rtc.AudioStream(track=track, sample_rate=SAMPLE_RATE, num_channels=1)
@@ -242,8 +296,10 @@ async def caption_speaker(
         # rather than competing for the same CPU model at the same time.
         final_in_progress.increment()
         try:
+            lang_pref = speaker_languages.get(speaker_id, DEFAULT_LANGUAGE_PREF)
             await transcribe_and_publish(
-                engine, redis_client, livekit_room, speaker_id, segment_id, samples, start_ms, end_ms, True
+                engine, redis_client, livekit_room, speaker_id, segment_id, samples, start_ms, end_ms, True,
+                lang_pref["language"], lang_pref["script"],
             )
         finally:
             final_in_progress.decrement()
@@ -275,10 +331,12 @@ async def caption_speaker(
                 if samples.size > DRAFT_WINDOW_SAMPLES:
                     samples = samples[-DRAFT_WINDOW_SAMPLES:]
                     draft_chunks = [samples]  # collapse so future ticks don't re-grow from the full history
+                lang_pref = speaker_languages.get(speaker_id, DEFAULT_LANGUAGE_PREF)
                 draft_task = asyncio.create_task(
                     transcribe_and_publish(
                         engine, redis_client, livekit_room, speaker_id,
                         segment_id, samples, start_ms, int(now * 1000), False,
+                        lang_pref["language"], lang_pref["script"],
                     )
                 )
 
@@ -312,26 +370,31 @@ async def caption_speaker(
         await audio_stream.aclose()
 
 
-async def transcribe_and_publish(engine, redis_client, livekit_room, speaker_id, segment_id, samples, start_ms, end_ms, is_final):
+async def transcribe_and_publish(
+    engine, redis_client, livekit_room, speaker_id, segment_id, samples, start_ms, end_ms, is_final, language, script
+):
     if samples.size == 0:
         return
-    text = await engine.transcribe(samples, 16000)
+    text = await engine.transcribe(samples, 16000, language=language, script=script)
     if not text:
         return
-    await publish(redis_client, livekit_room, speaker_id, segment_id, text, is_final, start_ms, end_ms)
+    await publish(
+        redis_client, livekit_room, speaker_id, segment_id, text, is_final, start_ms, end_ms,
+        language, engine.name_for(language),
+    )
 
 
-async def publish(redis_client, livekit_room, speaker_id, segment_id, text, is_final, start_ms, end_ms):
+async def publish(redis_client, livekit_room, speaker_id, segment_id, text, is_final, start_ms, end_ms, lang, engine_name):
     message = {
         "livekitRoom": livekit_room,
         "speakerId": speaker_id,
         "segmentId": segment_id,
         "text": text,
         "isFinal": is_final,
-        "lang": "en",
+        "lang": lang,
         "startMs": start_ms,
         "endMs": end_ms,
-        "engine": STT_ENGINE,
+        "engine": engine_name,
     }
     await redis_client.publish(CAPTIONS_CHANNEL, json.dumps(message))
 

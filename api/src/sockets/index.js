@@ -1,7 +1,9 @@
 // Socket.IO event registration — join/lobby/admit/deny, presence, chat,
-// typed speech, raise hand, host controls, and the Redis -> Socket.IO
-// caption relay (subscribeToCaptions, below). `set_language` is still a
-// stub — captions/agent.py doesn't yet pick a language per speaker.
+// typed speech, raise hand, host controls, and the Redis <-> Socket.IO
+// caption bridge in both directions: subscribeToCaptions (below) relays
+// captions/agent.py's transcriptions out to the browser, and set_language
+// relays a speaker's chosen language back in (captions/agent.py subscribes
+// to CAPTION_LANGUAGE_CHANNEL and picks an engine per speaker from it).
 //
 // Room layout per call, all keyed by the DB room id (not the LiveKit room name):
 //   room:<roomId>   admitted participants — presence/chat/raise-hand land here
@@ -20,6 +22,8 @@ import { pool } from "../db/pool.js";
 import { verifyJwt } from "../auth.js";
 import { isUuid } from "../lib/validate.js";
 import { generateSummaryForRoom } from "../jobs/generateSummary.js";
+import { pubClient } from "../redis.js";
+import { SPOKEN_LANGUAGES, CAPTION_SCRIPTS } from "../lib/languages.js";
 
 const roomService = new RoomServiceClient(
   process.env.LIVEKIT_URL,
@@ -33,7 +37,10 @@ const MESSAGE_HISTORY_LIMIT = 50;
 // Keep in sync with REACTION_EMOJIS in web/src/pages/Call.jsx — the only
 // reactions the picker ever sends, so anything else is a forged event.
 const ALLOWED_REACTION_EMOJIS = new Set(["👍", "❤️", "😂", "😮", "👏", "🎉"]);
-const ALLOWED_MESSAGE_LANGS = new Set(["en", "hi"]);
+const ALLOWED_MESSAGE_LANGS = new Set(SPOKEN_LANGUAGES);
+// One channel for every room, same reason as "captions" below — the
+// captions agent only knows the LiveKit room name, not this app's room id.
+const CAPTION_LANGUAGE_CHANNEL = "caption_languages";
 
 // roomId -> Map<userId, { displayName }> — guests currently waiting on the host.
 const pendingLobbyRequests = new Map();
@@ -247,6 +254,7 @@ async function admitToRoom(io, socket, room, isHost) {
   const alreadyAdmitted = socket.rooms.has(`room:${room.id}`);
 
   socket.data.roomId = room.id;
+  socket.data.livekitRoom = room.livekit_room; // set_language needs this to publish to the right agent
   socket.data.isHost = isHost;
   socket.data.isCohost = !isHost && (await wasCohost(room.id, socket.data.userId));
 
@@ -389,6 +397,42 @@ async function handleMessage(io, socket, payload, kind) {
     lang,
     at: rows[0].created_at,
   });
+}
+
+// A speaker telling us (and, via Redis, captions/agent.py) what language
+// they're speaking right now — sent once on joining a call, seeded from
+// their saved account default, and again whenever they change it from the
+// in-call caption-settings panel. Not gated on canManage: this is about the
+// sender's OWN voice, not a room-wide control, so anyone admitted can set it
+// for themselves.
+async function handleSetLanguage(socket, payload) {
+  // Socket.IO doesn't await one listener before dispatching the next event
+  // on the same socket, so two calls close together (e.g. quickly toggling
+  // the in-call language picker) could otherwise have their DB write + Redis
+  // publish race and land in the wrong order. Chaining onto the socket's own
+  // previous call forces them to apply in the order they were sent.
+  const previous = socket.data.setLanguageQueue ?? Promise.resolve();
+  const next = previous.catch(() => {}).then(() => applySetLanguage(socket, payload));
+  socket.data.setLanguageQueue = next;
+  await next;
+}
+
+async function applySetLanguage(socket, payload) {
+  const roomId = socket.data.roomId;
+  if (!roomId || !socket.data.livekitRoom) return; // not actually in a call yet
+  const language = SPOKEN_LANGUAGES.includes(payload?.language) ? payload.language : "en";
+  const script = CAPTION_SCRIPTS.includes(payload?.script) ? payload.script : "devanagari";
+
+  await pool.query(
+    `UPDATE room_participants SET spoken_language = $3
+     WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL`,
+    [roomId, socket.data.userId, language]
+  );
+
+  await pubClient.publish(
+    CAPTION_LANGUAGE_CHANNEL,
+    JSON.stringify({ livekitRoom: socket.data.livekitRoom, speakerId: socket.data.userId, language, script })
+  );
 }
 
 // LiveKit reported this socket's media as Connected — flip them from
@@ -685,9 +729,7 @@ export function registerSockets(io) {
     socket.on("clear_removal", safe((payload) => handleClearRemoval(io, socket, payload)));
     socket.on("make_cohost", safe((payload) => handleSetCohost(io, socket, payload, true)));
     socket.on("revoke_cohost", safe((payload) => handleSetCohost(io, socket, payload, false)));
-    socket.on("set_language", (_payload) => {
-      // TODO (Week 4+): forward to the captions service via Redis.
-    });
+    socket.on("set_language", safe((payload) => handleSetLanguage(socket, payload)));
     socket.on("disconnect", safe(() => handleDisconnect(io, socket)));
   });
 }
