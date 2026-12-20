@@ -12,10 +12,16 @@ transcript once they pause, same segment_id so the browser replaces the
 draft in place. Step 3 (this file, now): each speaker's own chosen language
 ("en" / "hi" / "hinglish", set on the Account page or the in-call caption-
 settings panel) is relayed here over Redis by sockets/index.js's
-set_language handler and picked up by listen_for_language_updates below,
-which engines/__init__.py's EngineRouter then uses to pick Whisper (English,
-or Hindi/Hinglish with no Sarvam key configured) or Sarvam (Hindi/Hinglish,
-when SARVAM_API_KEY and STT_ENGINE=sarvam are set) per segment.
+set_language handler -- both a caption_lang:<livekitRoom> hash (read once on
+startup via HGETALL, below, so a language choice survives this agent not
+listening yet when the first person joins, or forgetting everyone across
+its own empty-room-timeout restart) and a live caption_languages channel
+publish for a change picked mid-call. engines/__init__.py's EngineRouter
+then uses that, plus whether a given segment is a draft or a final, to pick
+base.en Whisper (English), the multilingual Whisper model (Hindi/Hinglish
+drafts always, and Hindi/Hinglish finals with no Sarvam key configured), or
+Sarvam (Hindi/Hinglish finals only, when SARVAM_API_KEY and STT_ENGINE=sarvam
+are set -- never drafts, which would mean a paid API call every ~2s).
 
 Run with: python agent.py dev   (LiveKit Agents CLI; needs LIVEKIT_URL/KEY/SECRET)
 """
@@ -45,12 +51,13 @@ REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
 # the Node API looks up the real room id itself (see sockets/index.js).
 CAPTIONS_CHANNEL = "captions"
 # The reverse direction: sockets/index.js's set_language handler publishes
-# here whenever a speaker picks/changes their language; see
-# listen_for_language_updates below.
+# here whenever a speaker picks/changes their language mid-call, and also
+# writes a caption_lang:<livekitRoom> hash (below) that survives this agent
+# not listening yet; see listen_for_language_updates.
 CAPTION_LANGUAGE_CHANNEL = "caption_languages"
+CAPTION_LANGUAGE_HASH_PREFIX = "caption_lang:"
 VALID_SPEAKER_LANGUAGES = {"en", "hi", "hinglish"}
-VALID_CAPTION_SCRIPTS = {"devanagari", "latin"}
-DEFAULT_LANGUAGE_PREF = {"language": "en", "script": "devanagari"}
+DEFAULT_SPEAKER_LANGUAGE = "en"
 
 SAMPLE_RATE = 16000
 
@@ -134,11 +141,11 @@ async def entrypoint(ctx: JobContext):
     # second final is still using it.
     final_in_progress = FinalInProgressCounter()
     shutdown_task: asyncio.Task | None = None
-    # participant identity -> {"language", "script"}, kept current by
-    # listen_for_language_updates below. Read fresh by caption_speaker on
+    # participant identity -> language ("en"/"hi"/"hinglish"), kept current
+    # by listen_for_language_updates below. Read fresh by caption_speaker on
     # every segment, so a language change picked mid-call applies to that
     # speaker's very next draft/final rather than needing a rejoin.
-    speaker_languages: dict[str, dict] = {}
+    speaker_languages: dict[str, str] = {}
     language_listener_task = asyncio.create_task(
         listen_for_language_updates(redis_client, livekit_room, speaker_languages)
     )
@@ -224,15 +231,49 @@ async def entrypoint(ctx: JobContext):
                 start_for(participant, publication.track)
 
 
+def _redis_str(value) -> str:
+    return value.decode() if isinstance(value, bytes) else value
+
+
+async def load_initial_languages(redis_client, livekit_room: str) -> dict[str, str]:
+    """One-time snapshot of caption_lang:<livekitRoom>, the hash
+    sockets/index.js's set_language handler writes before it ever
+    publishes. Called from listen_for_language_updates right after it
+    subscribes (not instead of subscribing) — see that function's docstring
+    for why this ordering means nothing published in between is missed.
+    """
+    raw = await redis_client.hgetall(f"{CAPTION_LANGUAGE_HASH_PREFIX}{livekit_room}")
+    languages: dict[str, str] = {}
+    for speaker_id, value in raw.items():
+        try:
+            payload = json.loads(value)
+        except (TypeError, ValueError):
+            continue
+        language = payload.get("language")
+        languages[_redis_str(speaker_id)] = language if language in VALID_SPEAKER_LANGUAGES else DEFAULT_SPEAKER_LANGUAGE
+    return languages
+
+
 async def listen_for_language_updates(redis_client, livekit_room: str, speaker_languages: dict):
     """Keeps speaker_languages (shared with every caption_speaker task in
-    this room) in sync with whatever each person last picked, via Redis —
-    sockets/index.js's set_language handler publishes here on
-    CAPTION_LANGUAGE_CHANNEL. One fixed channel for every room, same reason
-    as CAPTIONS_CHANNEL above: this agent only knows the LiveKit room name.
+    this room) in sync with whatever each person last picked. Two sources,
+    both written by sockets/index.js's set_language handler: a live publish
+    on CAPTION_LANGUAGE_CHANNEL for a change picked mid-call, and the
+    caption_lang:<livekitRoom> hash, read once via load_initial_languages
+    right after subscribing below.
+
+    Pub/sub alone would lose the very first speaker's choice: LiveKit only
+    starts this agent once someone actually joins, which is after their
+    browser already sent set_language, so nothing is listening yet to catch
+    it — and the same forgetting happens after this agent's own empty-room
+    shutdown and restart. Subscribing before reading the hash snapshot means
+    anything published in the small gap between those two calls still
+    reaches us, either via the live stream or (redundantly, harmlessly) via
+    the snapshot — never via neither.
     """
     pubsub = redis_client.pubsub()
     await pubsub.subscribe(CAPTION_LANGUAGE_CHANNEL)
+    speaker_languages.update(await load_initial_languages(redis_client, livekit_room))
     try:
         async for message in pubsub.listen():
             if message["type"] != "message":
@@ -244,11 +285,7 @@ async def listen_for_language_updates(redis_client, livekit_room: str, speaker_l
             if payload.get("livekitRoom") != livekit_room or not payload.get("speakerId"):
                 continue
             language = payload.get("language")
-            script = payload.get("script")
-            speaker_languages[payload["speakerId"]] = {
-                "language": language if language in VALID_SPEAKER_LANGUAGES else "en",
-                "script": script if script in VALID_CAPTION_SCRIPTS else "devanagari",
-            }
+            speaker_languages[payload["speakerId"]] = language if language in VALID_SPEAKER_LANGUAGES else DEFAULT_SPEAKER_LANGUAGE
     except asyncio.CancelledError:
         pass
     finally:
@@ -296,10 +333,10 @@ async def caption_speaker(
         # rather than competing for the same CPU model at the same time.
         final_in_progress.increment()
         try:
-            lang_pref = speaker_languages.get(speaker_id, DEFAULT_LANGUAGE_PREF)
+            language = speaker_languages.get(speaker_id, DEFAULT_SPEAKER_LANGUAGE)
             await transcribe_and_publish(
                 engine, redis_client, livekit_room, speaker_id, segment_id, samples, start_ms, end_ms, True,
-                lang_pref["language"], lang_pref["script"],
+                language,
             )
         finally:
             final_in_progress.decrement()
@@ -331,12 +368,12 @@ async def caption_speaker(
                 if samples.size > DRAFT_WINDOW_SAMPLES:
                     samples = samples[-DRAFT_WINDOW_SAMPLES:]
                     draft_chunks = [samples]  # collapse so future ticks don't re-grow from the full history
-                lang_pref = speaker_languages.get(speaker_id, DEFAULT_LANGUAGE_PREF)
+                language = speaker_languages.get(speaker_id, DEFAULT_SPEAKER_LANGUAGE)
                 draft_task = asyncio.create_task(
                     transcribe_and_publish(
                         engine, redis_client, livekit_room, speaker_id,
                         segment_id, samples, start_ms, int(now * 1000), False,
-                        lang_pref["language"], lang_pref["script"],
+                        language,
                     )
                 )
 
@@ -371,16 +408,16 @@ async def caption_speaker(
 
 
 async def transcribe_and_publish(
-    engine, redis_client, livekit_room, speaker_id, segment_id, samples, start_ms, end_ms, is_final, language, script
+    engine, redis_client, livekit_room, speaker_id, segment_id, samples, start_ms, end_ms, is_final, language
 ):
     if samples.size == 0:
         return
-    text = await engine.transcribe(samples, 16000, language=language, script=script)
+    text = await engine.transcribe(samples, 16000, language=language, is_final=is_final)
     if not text:
         return
     await publish(
         redis_client, livekit_room, speaker_id, segment_id, text, is_final, start_ms, end_ms,
-        language, engine.name_for(language),
+        language, engine.name_for(language, is_final),
     )
 
 

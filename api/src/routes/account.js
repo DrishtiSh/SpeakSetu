@@ -58,9 +58,8 @@ const CAPTION_TEXT_SIZES = ["sm", "md", "lg"];
 function isValidCaptionSettings(captionSettings) {
   if (captionSettings == null) return true;
   if (typeof captionSettings !== "object" || Array.isArray(captionSettings)) return false;
-  const { language, enabled, textSize, script, ...rest } = captionSettings;
+  const { enabled, textSize, script, ...rest } = captionSettings;
   if (Object.keys(rest).length > 0) return false;
-  if (language !== undefined && !SPOKEN_LANGUAGES.includes(language)) return false;
   if (enabled !== undefined && typeof enabled !== "boolean") return false;
   if (textSize !== undefined && !CAPTION_TEXT_SIZES.includes(textSize)) return false;
   // Which script to render Hindi/Hinglish captions/transcript text in —

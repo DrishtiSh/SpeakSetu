@@ -23,7 +23,7 @@ import { verifyJwt } from "../auth.js";
 import { isUuid } from "../lib/validate.js";
 import { generateSummaryForRoom } from "../jobs/generateSummary.js";
 import { pubClient } from "../redis.js";
-import { SPOKEN_LANGUAGES, CAPTION_SCRIPTS } from "../lib/languages.js";
+import { SPOKEN_LANGUAGES } from "../lib/languages.js";
 
 const roomService = new RoomServiceClient(
   process.env.LIVEKIT_URL,
@@ -41,6 +41,11 @@ const ALLOWED_MESSAGE_LANGS = new Set(SPOKEN_LANGUAGES);
 // One channel for every room, same reason as "captions" below — the
 // captions agent only knows the LiveKit room name, not this app's room id.
 const CAPTION_LANGUAGE_CHANNEL = "caption_languages";
+// How long a room's caption_lang:<livekitRoom> hash survives with no further
+// updates — long enough to outlive the agent's 30s empty-room restart (and
+// any ordinary reconnect gap) without piling up Redis keys for calls that
+// ended long ago.
+const CAPTION_LANGUAGE_TTL_S = 24 * 60 * 60;
 
 // roomId -> Map<userId, { displayName }> — guests currently waiting on the host.
 const pendingLobbyRequests = new Map();
@@ -421,7 +426,6 @@ async function applySetLanguage(socket, payload) {
   const roomId = socket.data.roomId;
   if (!roomId || !socket.data.livekitRoom) return; // not actually in a call yet
   const language = SPOKEN_LANGUAGES.includes(payload?.language) ? payload.language : "en";
-  const script = CAPTION_SCRIPTS.includes(payload?.script) ? payload.script : "devanagari";
 
   await pool.query(
     `UPDATE room_participants SET spoken_language = $3
@@ -429,9 +433,21 @@ async function applySetLanguage(socket, payload) {
     [roomId, socket.data.userId, language]
   );
 
+  // Redis pub/sub only reaches a subscriber that's listening at the exact
+  // moment of the publish — the captions agent isn't listening yet when the
+  // FIRST person's choice arrives (LiveKit only starts the agent once
+  // someone actually joins, which is after this fires), and it forgets
+  // everyone's choice across its own empty-room-timeout restarts. A Redis
+  // hash survives both: the agent reads it with HGETALL on startup, before
+  // ever missing a live update. The publish below still happens too, for a
+  // language change picked mid-call once the agent is already listening.
+  const hashKey = `caption_lang:${socket.data.livekitRoom}`;
+  await pubClient.hset(hashKey, socket.data.userId, JSON.stringify({ language }));
+  await pubClient.expire(hashKey, CAPTION_LANGUAGE_TTL_S);
+
   await pubClient.publish(
     CAPTION_LANGUAGE_CHANNEL,
-    JSON.stringify({ livekitRoom: socket.data.livekitRoom, speakerId: socket.data.userId, language, script })
+    JSON.stringify({ livekitRoom: socket.data.livekitRoom, speakerId: socket.data.userId, language })
   );
 }
 

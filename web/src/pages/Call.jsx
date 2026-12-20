@@ -184,9 +184,12 @@ export default function Call() {
   // re-sends this with the now-current value — see set_language's handler
   // in sockets/index.js for why a stale value here just gets corrected on
   // the speaker's very next caption segment, not stuck for the whole call.
+  // Script isn't sent here: it's a per-viewer rendering choice applied
+  // locally (displayCaptionText below), never something the speaker's own
+  // STT engine needs to know.
   useEffect(() => {
     if (!connection) return;
-    socketRef.current?.emit("set_language", { language: speakingLanguage, script: captionScript });
+    socketRef.current?.emit("set_language", { language: speakingLanguage });
   }, [connection, speakingLanguage]);
 
   function announce(text) {

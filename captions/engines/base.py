@@ -13,15 +13,12 @@ class SttEngine(ABC):
 
     `language` is "en", "hi" or "hinglish" (see api/src/lib/languages.js —
     the same three values, chosen per speaker and relayed here through
-    Redis). `script` ("devanagari" or "latin") is accepted for interface
-    symmetry but engines are free to ignore it: script is primarily a
-    client-side rendering choice (web/src/lib/transliterate.js) applied to
-    whatever native-script text the engine returns, not something every
-    engine needs to produce directly.
+    Redis). `is_final` tells EngineRouter (the only caller most engines need
+    to worry about) whether this is a draft or the final transcript for a
+    segment — Sarvam is a paid REST call per request, so it's only ever used
+    for finals; drafts always stay on the local Whisper model.
     """
 
     @abstractmethod
-    async def transcribe(
-        self, samples: np.ndarray, sample_rate: int, language: str = "en", script: str = "devanagari"
-    ) -> str:
+    async def transcribe(self, samples: np.ndarray, sample_rate: int, language: str = "en", is_final: bool = True) -> str:
         raise NotImplementedError

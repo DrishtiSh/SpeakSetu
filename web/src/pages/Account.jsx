@@ -67,7 +67,6 @@ function ProfileCard() {
   const [loadError, setLoadError] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [spokenLanguage, setSpokenLanguage] = useState("en");
-  const [captionLanguage, setCaptionLanguage] = useState("en");
   const [captionsEnabled, setCaptionsEnabled] = useState(true);
   const [captionTextSize, setCaptionTextSize] = useState("md");
   const [captionScript, setCaptionScript] = useState("devanagari");
@@ -82,7 +81,6 @@ function ProfileCard() {
       .then((data) => {
         setDisplayName(data.display_name ?? "");
         setSpokenLanguage(data.spoken_language ?? "en");
-        setCaptionLanguage(data.caption_settings?.language ?? data.spoken_language ?? "en");
         setCaptionsEnabled(data.caption_settings?.enabled ?? true);
         setCaptionTextSize(data.caption_settings?.textSize ?? "md");
         setCaptionScript(data.caption_settings?.script ?? "devanagari");
@@ -108,7 +106,6 @@ function ProfileCard() {
           displayName,
           spokenLanguage,
           captionSettings: {
-            language: captionLanguage,
             enabled: captionsEnabled,
             textSize: captionTextSize,
             script: captionScript,
@@ -156,11 +153,6 @@ function ProfileCard() {
       <form onSubmit={handleSubmit} className="mt-4 space-y-4">
         <Input label="Your name" required value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
         <Select label="Language you speak on calls" value={spokenLanguage} onChange={(e) => setSpokenLanguage(e.target.value)}>
-          <option value="en">English</option>
-          <option value="hi">Hindi</option>
-          <option value="hinglish">Hinglish</option>
-        </Select>
-        <Select label="Caption language" value={captionLanguage} onChange={(e) => setCaptionLanguage(e.target.value)}>
           <option value="en">English</option>
           <option value="hi">Hindi</option>
           <option value="hinglish">Hinglish</option>

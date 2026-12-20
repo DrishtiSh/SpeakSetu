@@ -31,25 +31,36 @@ def _wav_bytes(samples: np.ndarray, sample_rate: int) -> bytes:
 
 class SarvamEngine(SttEngine):
     """Hosted engine (api.sarvam.ai, model saaras:v4) for Hindi and Hinglish
-    -- far more accurate at both than a generic multilingual Whisper model,
-    and the only thing here that understands code-mixed speech natively via
-    its "codemix" mode. Needs SARVAM_API_KEY; engines/__init__.py only ever
-    routes a speaker here when that key is set and their chosen language is
-    "hi" or "hinglish" -- English always stays on the local, free, no-
-    cloud-dependency WhisperEngine.
+    finals -- far more accurate at both than a generic multilingual Whisper
+    model, and the only thing here that understands code-mixed speech
+    natively via its "codemix" mode. Needs SARVAM_API_KEY; EngineRouter only
+    ever routes here when that key is set and the segment is a final, not a
+    draft: a draft fires every ~2s while someone's still talking, so calling
+    a paid REST API for every one of them is roughly 30 calls/minute per
+    Hindi speaker -- expensive, a real rate-limit risk, and slower than just
+    using the free local model for the throwaway interim text. Only the one
+    final per segment is worth paying for.
 
     Always produces native-script text (Devanagari for Hindi, naturally
-    mixed for Hinglish) -- the `script` interface parameter is intentionally
-    not used to request romanized output here; see base.py's docstring and
-    web/src/lib/transliterate.js for why that's a client-side choice instead.
+    mixed for Hinglish) -- romanization is a client-side viewer preference
+    (web/src/lib/transliterate.js), not something requested from the API.
     """
 
     def __init__(self, api_key: str):
         self._api_key = api_key
+        # Created lazily on first use (inside a running event loop), then
+        # reused for the engine's lifetime -- a fresh ClientSession per
+        # request is wasteful (no connection reuse, aiohttp itself warns
+        # about unclosed sessions) and this engine lives for the worker
+        # process' whole lifetime (see agent.py's prewarm_fnc).
+        self._session: aiohttp.ClientSession | None = None
 
-    async def transcribe(
-        self, samples: np.ndarray, sample_rate: int, language: str = "hi", script: str = "devanagari"
-    ) -> str:
+    async def _get_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession()
+        return self._session
+
+    async def transcribe(self, samples: np.ndarray, sample_rate: int, language: str = "hi", is_final: bool = True) -> str:
         if samples.size == 0:
             return ""
         mode = "codemix" if language == "hinglish" else "transcribe"
@@ -71,18 +82,18 @@ class SarvamEngine(SttEngine):
         form.add_field("language_code", "hi-IN")
         form.add_field("mode", mode)
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.post(
-                    SARVAM_STT_URL,
-                    data=form,
-                    headers={"api-subscription-key": self._api_key},
-                    timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S),
-                ) as resp:
-                    body = await resp.json(content_type=None)
-                    if resp.status != 200:
-                        print(f"[sarvam] HTTP {resp.status}: {body}")
-                        return ""
-                    return (body.get("transcript") or "").strip()
+            session = await self._get_session()
+            async with session.post(
+                SARVAM_STT_URL,
+                data=form,
+                headers={"api-subscription-key": self._api_key},
+                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S),
+            ) as resp:
+                body = await resp.json(content_type=None)
+                if resp.status != 200:
+                    print(f"[sarvam] HTTP {resp.status}: {body}")
+                    return ""
+                return (body.get("transcript") or "").strip()
         except (TimeoutError, aiohttp.ClientError) as err:
             print(f"[sarvam] request failed: {err}")
             return ""
