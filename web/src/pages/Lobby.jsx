@@ -191,6 +191,13 @@ export default function Lobby() {
 
             {room?.title && <p className="mt-4 truncate font-medium text-ink-800 dark:text-white">{room.title}</p>}
             {startsAt && <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">Starts at {startsAt}</p>}
+            {room && (
+              <p className="mt-1 text-xs text-ink-500 dark:text-ink-400">
+                {room.save_transcript
+                  ? "Captions and a transcript of this call are saved for the host to review afterward."
+                  : "Captions are shown live only — this call's transcript isn't being saved."}
+              </p>
+            )}
 
             <div className="mt-6 flex items-center justify-center gap-2 text-ink-700 dark:text-ink-200">
               <Loader2 className="h-4 w-4 animate-spin text-brand-600" aria-hidden="true" />

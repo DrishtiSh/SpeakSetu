@@ -17,6 +17,7 @@
 // at this project's self-hosted, single-instance scale; running more than
 // one API server would need these moved into Redis alongside the adapter.
 
+import crypto from "node:crypto";
 import { RoomServiceClient, TrackSource } from "livekit-server-sdk";
 import { pool } from "../db/pool.js";
 import { verifyJwt } from "../auth.js";
@@ -388,19 +389,30 @@ async function handleMessage(io, socket, payload, kind) {
   if (!text) return;
   const lang = ALLOWED_MESSAGE_LANGS.has(payload?.lang) ? payload.lang : "en";
 
-  const { rows } = await pool.query(
-    `INSERT INTO messages (room_id, user_id, kind, text) VALUES ($1, $2, $3, $4)
-     RETURNING id, created_at`,
-    [roomId, socket.data.userId, kind, text]
-  );
+  // Always relayed live so chat/typed-speech keeps working regardless —
+  // only the save-transcript toggle decides whether it's also written to
+  // the database for the post-call transcript/summary to read later.
+  let id, createdAt;
+  if (await saveTranscriptEnabled(roomId)) {
+    const { rows } = await pool.query(
+      `INSERT INTO messages (room_id, user_id, kind, text) VALUES ($1, $2, $3, $4)
+       RETURNING id, created_at`,
+      [roomId, socket.data.userId, kind, text]
+    );
+    id = rows[0].id;
+    createdAt = rows[0].created_at;
+  } else {
+    id = crypto.randomUUID();
+    createdAt = new Date();
+  }
 
   io.to(`room:${roomId}`).emit(kind === "chat" ? "chat_message" : "typed_speech", {
-    id: rows[0].id,
+    id,
     userId: socket.data.userId,
     displayName: socket.data.displayName,
     text,
     lang,
-    at: rows[0].created_at,
+    at: createdAt,
   });
 }
 
@@ -555,6 +567,7 @@ async function handleEndCall(io, socket) {
   pendingLobbyRequests.delete(roomId);
   raisedHandsByRoom.delete(roomId);
   mediaJoinedByRoom.delete(roomId);
+  saveTranscriptByRoom.delete(roomId);
 
   generateSummaryForRoom(roomId).catch((err) => console.error("[generateSummary] failed:", err));
 }
@@ -566,6 +579,37 @@ async function handleSetAdmissionMode(io, socket, payload) {
   const roomId = socket.data.roomId;
   await pool.query("UPDATE rooms SET require_admission = $1 WHERE id = $2", [requireAdmission, roomId]);
   io.to(`room:${roomId}`).emit("admission_mode", { requireAdmission });
+}
+
+// roomId -> boolean. Whether this room's spoken captions and chat/typed-
+// speech get written to the database at all, vs. only relayed live over
+// the socket while the call is happening — the host's save-transcript
+// toggle (set at creation, in Home.jsx, and changeable mid-call below).
+// handleCaptionMessage and handleMessage both check this on every single
+// caption/message, which is far too often to re-query Postgres for each
+// one — populated lazily from the DB on first use, then kept current by
+// handleSetSaveTranscript rather than re-read. Cleared in handleEndCall.
+const saveTranscriptByRoom = new Map();
+
+async function saveTranscriptEnabled(roomId) {
+  if (saveTranscriptByRoom.has(roomId)) return saveTranscriptByRoom.get(roomId);
+  const { rows } = await pool.query("SELECT save_transcript FROM rooms WHERE id = $1", [roomId]);
+  const enabled = rows[0]?.save_transcript ?? true;
+  saveTranscriptByRoom.set(roomId, enabled);
+  return enabled;
+}
+
+// Host-only: toggles whether this room's captions/chat get saved at all,
+// from this point on — a past segment already written isn't retroactively
+// deleted (the host can still end the call and delete it entirely, or wait
+// for the 30-day retention job).
+async function handleSetSaveTranscript(io, socket, payload) {
+  if (!canManage(socket) || !socket.data.roomId) return;
+  const saveTranscript = !!payload?.saveTranscript;
+  const roomId = socket.data.roomId;
+  await pool.query("UPDATE rooms SET save_transcript = $1 WHERE id = $2", [saveTranscript, roomId]);
+  saveTranscriptByRoom.set(roomId, saveTranscript);
+  io.to(`room:${roomId}`).emit("save_transcript_mode", { saveTranscript });
 }
 
 // Every LiveKit participant under a given person, across however many tabs
@@ -746,6 +790,7 @@ export function registerSockets(io) {
     socket.on("make_cohost", safe((payload) => handleSetCohost(io, socket, payload, true)));
     socket.on("revoke_cohost", safe((payload) => handleSetCohost(io, socket, payload, false)));
     socket.on("set_language", safe((payload) => handleSetLanguage(socket, payload)));
+    socket.on("set_save_transcript", safe((payload) => handleSetSaveTranscript(io, socket, payload)));
     socket.on("disconnect", safe(() => handleDisconnect(io, socket)));
   });
 }
@@ -789,8 +834,9 @@ async function handleCaptionMessage(io, raw) {
   io.to(`room:${roomId}`).emit("caption", { speakerId, segmentId, text, isFinal: !!isFinal, lang: lang ?? "en" });
 
   // Only final text is kept — drafts are purely a live-UI thing, replaced in
-  // place client-side by the final text under the same segmentId.
-  if (isFinal) {
+  // place client-side by the final text under the same segmentId. Also
+  // gated on the host's save-transcript toggle, same as handleMessage.
+  if (isFinal && (await saveTranscriptEnabled(roomId))) {
     await pool.query(
       `INSERT INTO caption_segments (room_id, speaker_id, segment_id, text, lang, start_ms, end_ms, engine)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,

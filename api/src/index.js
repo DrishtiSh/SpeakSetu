@@ -20,6 +20,7 @@ import { webhooksRouter } from "./routes/webhooks.js";
 import { registerSockets, subscribeToCaptions } from "./sockets/index.js";
 import { setIo } from "./io.js";
 import { cleanupOldGuestAccounts } from "./jobs/cleanupGuests.js";
+import { cleanupOldTranscripts } from "./jobs/cleanupOldTranscripts.js";
 import { frontendOrigin } from "./lib/env.js";
 
 const REQUIRED_ENV = [
@@ -130,8 +131,10 @@ runMigrations()
 
     const ONE_DAY_MS = 24 * 60 * 60 * 1000;
     cleanupOldGuestAccounts().catch((err) => console.error("[cleanupGuests] failed:", err));
+    cleanupOldTranscripts().catch((err) => console.error("[cleanupTranscripts] failed:", err));
     setInterval(() => {
       cleanupOldGuestAccounts().catch((err) => console.error("[cleanupGuests] failed:", err));
+      cleanupOldTranscripts().catch((err) => console.error("[cleanupTranscripts] failed:", err));
     }, ONE_DAY_MS);
   })
   .catch((err) => {

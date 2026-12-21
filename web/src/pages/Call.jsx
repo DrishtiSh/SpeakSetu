@@ -42,6 +42,7 @@ import {
   WifiOff,
   Crown,
   ShieldCheck,
+  ShieldOff,
   UserMinus,
   UserCog,
   Clock,
@@ -116,6 +117,8 @@ export default function Call() {
   const [toast, setToast] = useState(null);
   const [liveMessage, setLiveMessage] = useState("");
   const [requireAdmission, setRequireAdmission] = useState(true);
+  const [saveTranscript, setSaveTranscript] = useState(true);
+  const joinNoticeShownRef = useRef(false); // the save-transcript toast fires once per join, not on every reconnect
   const [confirmEndOpen, setConfirmEndOpen] = useState(false);
   const [participants, setParticipants] = useState([]);
   const [pendingRequests, setPendingRequests] = useState([]); // [{ userId, displayName }]
@@ -130,6 +133,8 @@ export default function Call() {
   const [captionsOn, setCaptionsOn] = useState(true);
   const [captionTextSize, setCaptionTextSize] = useState("md"); // "sm" | "md" | "lg"
   const [captionScript, setCaptionScript] = useState("devanagari"); // "devanagari" | "latin" — how I read Hindi/Hinglish captions
+  const [captionHighContrast, setCaptionHighContrast] = useState(false);
+  const [captionPosition, setCaptionPosition] = useState("bottom"); // "bottom" | "top"
   // What *I* speak on this call — seeded from the account default, changeable
   // just for this call from the caption-settings panel. Sent to the server
   // (set_language) so captions/agent.py picks the right STT engine for me.
@@ -172,6 +177,8 @@ export default function Call() {
         if (data.caption_settings?.enabled === false) setCaptionsOn(false);
         if (data.caption_settings?.textSize) setCaptionTextSize(data.caption_settings.textSize);
         if (data.caption_settings?.script) setCaptionScript(data.caption_settings.script);
+        if (data.caption_settings?.highContrast) setCaptionHighContrast(true);
+        if (data.caption_settings?.position) setCaptionPosition(data.caption_settings.position);
         if (data.spoken_language) setSpeakingLanguage(data.spoken_language);
       })
       .catch(() => {}); // defaults (on, "md", devanagari, "en") are a fine fallback if this fails
@@ -287,7 +294,16 @@ export default function Call() {
           settled = true;
           setRoom(roomInfo);
           setRequireAdmission(roomInfo.require_admission);
+          setSaveTranscript(roomInfo.save_transcript);
           setConnection(tokenInfo);
+          if (!joinNoticeShownRef.current) {
+            joinNoticeShownRef.current = true;
+            flashToast(
+              roomInfo.save_transcript
+                ? "Captions and a transcript of this call will be saved for the host."
+                : "Captions are shown live only — this call's transcript isn't being saved."
+            );
+          }
         })
         .catch((err) => {
           settled = true;
@@ -300,6 +316,7 @@ export default function Call() {
     socket.on("presence", (list) => setParticipants(list));
 
     socket.on("admission_mode", ({ requireAdmission: value }) => setRequireAdmission(value));
+    socket.on("save_transcript_mode", ({ saveTranscript: value }) => setSaveTranscript(value));
     socket.on("call_ended", () => navigate("/?callEnded=1"));
     socket.on("removed_from_call", () => setError({ reason: "removed" }));
     socket.on("participant_muted", ({ userId: targetId, actorName }) => {
@@ -394,6 +411,17 @@ export default function Call() {
     const next = !requireAdmission;
     setRequireAdmission(next);
     socketRef.current?.emit("set_admission_mode", { requireAdmission: next });
+  }
+
+  function toggleSaveTranscript() {
+    const next = !saveTranscript;
+    setSaveTranscript(next);
+    socketRef.current?.emit("set_save_transcript", { saveTranscript: next });
+    flashToast(
+      next
+        ? "Now saving this call's captions and transcript."
+        : "No longer saving this call's captions and transcript."
+    );
   }
 
   function respondToRequest(userId, admit) {
@@ -575,6 +603,25 @@ export default function Call() {
                 <LockOpen className="h-3 w-3" aria-hidden="true" />
               )}
               {requireAdmission ? "Lobby on" : "Lobby off"}
+            </button>
+          )}
+          {isHost && (
+            <button
+              type="button"
+              onClick={toggleSaveTranscript}
+              title={
+                saveTranscript
+                  ? "Captions and a transcript are being saved"
+                  : "Captions are live only — nothing is being saved"
+              }
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/20"
+            >
+              {saveTranscript ? (
+                <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <ShieldOff className="h-3 w-3" aria-hidden="true" />
+              )}
+              {saveTranscript ? "Saving" : "Not saving"}
             </button>
           )}
           <Badge status="live">Live</Badge>
@@ -759,7 +806,11 @@ export default function Call() {
           a screen reader. Finished lines are announced once each via the
           hidden live region above (liveMessage) instead. */}
       {captionsOn && Object.keys(captions).length > 0 && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-24 z-20 flex flex-col items-center gap-1 px-4">
+        <div
+          className={`pointer-events-none absolute inset-x-0 z-20 flex flex-col items-center gap-1 px-4 ${
+            captionPosition === "top" ? "top-16" : "bottom-24"
+          }`}
+        >
           {Object.entries(captions).map(([speakerId, c]) => {
             const name = participants.find((p) => p.userId === speakerId)?.displayName ?? "Someone";
             return (
@@ -770,9 +821,15 @@ export default function Call() {
                 // paragraph grows past ~3 lines, the overflow is clipped from
                 // the top, so the newest words stay visible and older text
                 // scrolls off instead of the whole sentence being truncated.
-                className={`flex max-h-[4.5em] w-full max-w-xl flex-col justify-end overflow-hidden rounded-lg bg-ink-950/80 px-3 py-1.5 shadow-soft ${CAPTION_TEXT_SIZE_CLASSES[captionTextSize]}`}
+                className={`flex max-h-[4.5em] w-full max-w-xl flex-col justify-end overflow-hidden rounded-lg px-3 py-1.5 shadow-soft ${CAPTION_TEXT_SIZE_CLASSES[captionTextSize]} ${
+                  captionHighContrast ? "border-2 border-yellow-300 bg-black" : "bg-ink-950/80"
+                }`}
               >
-                <p className={`leading-snug text-white ${c.isFinal ? "" : "italic opacity-80"}`}>
+                <p
+                  className={`leading-snug ${c.isFinal ? "" : "italic opacity-80"} ${
+                    captionHighContrast ? "font-bold text-yellow-300" : "text-white"
+                  }`}
+                >
                   <span className="font-medium">{name}:</span> {displayCaptionText(c.text, c.lang, captionScript)}
                 </p>
               </div>
@@ -1015,6 +1072,46 @@ export default function Call() {
               </div>
               <p className="mt-1.5 text-xs text-ink-400">Applies to anyone's Hindi/Hinglish captions, for you only.</p>
             </div>
+            <div>
+              <p className="mb-1.5 text-sm text-ink-200">Caption placement</p>
+              <div className="flex gap-1.5">
+                {["bottom", "top"].map((position) => (
+                  <button
+                    key={position}
+                    type="button"
+                    aria-pressed={captionPosition === position}
+                    onClick={() => setCaptionPosition(position)}
+                    className={`flex-1 rounded-lg px-2 py-1.5 text-sm font-medium capitalize ${
+                      captionPosition === position ? "bg-brand-500 text-white" : "bg-white/10 text-ink-200 hover:bg-white/20"
+                    }`}
+                  >
+                    {position}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="flex items-center justify-between rounded-lg border border-white/10 px-3 py-2 text-sm">
+              <span className="text-ink-200">High contrast</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={captionHighContrast}
+                onClick={() => setCaptionHighContrast((v) => !v)}
+                className={`h-5 w-9 shrink-0 rounded-full transition-colors ${
+                  captionHighContrast ? "bg-brand-500" : "bg-white/20"
+                }`}
+              >
+                <span
+                  className={`block h-4 w-4 translate-x-0.5 rounded-full bg-white transition-transform ${
+                    captionHighContrast ? "translate-x-[1.125rem]" : ""
+                  }`}
+                />
+              </button>
+            </label>
+            <p className="text-xs text-ink-400">
+              Captions are auto-generated and may contain errors, especially with background noise or multiple people
+              talking at once.
+            </p>
           </div>
         </FloatingPanel>
       )}

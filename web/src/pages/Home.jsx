@@ -897,6 +897,7 @@ function EditRoomModal({ room, onClose, onSaved }) {
   const [scheduledDate, setScheduledDate] = useState(room.scheduled_for ? toDateInputValue(room.scheduled_for) : "");
   const [scheduledTime, setScheduledTime] = useState(room.scheduled_for ? toTimeInputValue(room.scheduled_for) : "");
   const [requireAdmission, setRequireAdmission] = useState(room.require_admission);
+  const [saveTranscript, setSaveTranscript] = useState(room.save_transcript);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
 
@@ -909,7 +910,7 @@ function EditRoomModal({ room, onClose, onSaved }) {
         scheduledDate && scheduledTime ? new Date(`${scheduledDate}T${scheduledTime}`).toISOString() : null;
       await apiFetch(`/api/rooms/${room.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ title, scheduledFor, requireAdmission }),
+        body: JSON.stringify({ title, scheduledFor, requireAdmission, saveTranscript }),
       });
       onSaved();
     } catch (err) {
@@ -958,6 +959,31 @@ function EditRoomModal({ room, onClose, onSaved }) {
             </label>
             <p className="mt-1 text-xs text-ink-600 dark:text-ink-400">Invited people skip the lobby</p>
           </div>
+          <div className="rounded-lg border border-ink-200 px-3 py-2 dark:border-ink-700">
+            <label className="flex items-center justify-between text-sm">
+              <span className="text-ink-600 dark:text-ink-300">Save captions &amp; transcript after the call</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={saveTranscript}
+                onClick={() => setSaveTranscript((v) => !v)}
+                className={`h-5 w-9 shrink-0 rounded-full transition-colors ${
+                  saveTranscript ? "bg-brand-600" : "bg-ink-200 dark:bg-ink-700"
+                }`}
+              >
+                <span
+                  className={`block h-4 w-4 translate-x-0.5 rounded-full bg-white transition-transform ${
+                    saveTranscript ? "translate-x-[1.125rem]" : ""
+                  }`}
+                />
+              </button>
+            </label>
+            <p className="mt-1 text-xs text-ink-600 dark:text-ink-400">
+              {saveTranscript
+                ? "Captions and chat are saved for the transcript and summary, auto-deleted after 30 days."
+                : "Captions are shown live only during the call and nothing is saved."}
+            </p>
+          </div>
           {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
           <div className="flex gap-3 pt-1">
             <Button type="button" variant="secondary" className="flex-1" onClick={onClose}>
@@ -979,6 +1005,7 @@ function StartCallCard({ onCreated }) {
   const [scheduledDate, setScheduledDate] = useState("");
   const [scheduledTime, setScheduledTime] = useState("");
   const [requireAdmission, setRequireAdmission] = useState(true);
+  const [saveTranscript, setSaveTranscript] = useState(true);
   const [error, setError] = useState(null);
   const [creating, setCreating] = useState(false);
   const [createdRoom, setCreatedRoom] = useState(null);
@@ -1003,6 +1030,7 @@ function StartCallCard({ onCreated }) {
           title,
           scheduledFor,
           requireAdmission,
+          saveTranscript,
           participantIds: participants.filter((p) => p.kind === "user").map((p) => p.id),
           inviteEmails: participants.filter((p) => p.kind === "email").map((p) => p.email),
         }),
@@ -1145,6 +1173,32 @@ function StartCallCard({ onCreated }) {
             </button>
           </label>
           <p className="mt-1 text-xs text-ink-600 dark:text-ink-400">Invited people skip the lobby</p>
+        </div>
+
+        <div className="rounded-lg border border-ink-200 px-3 py-2 dark:border-ink-700">
+          <label className="flex items-center justify-between text-sm">
+            <span className="text-ink-600 dark:text-ink-300">Save captions &amp; transcript after the call</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={saveTranscript}
+              onClick={() => setSaveTranscript((v) => !v)}
+              className={`h-5 w-9 shrink-0 rounded-full transition-colors ${
+                saveTranscript ? "bg-brand-600" : "bg-ink-200 dark:bg-ink-700"
+              }`}
+            >
+              <span
+                className={`block h-4 w-4 translate-x-0.5 rounded-full bg-white transition-transform ${
+                  saveTranscript ? "translate-x-[1.125rem]" : ""
+                }`}
+              />
+            </button>
+          </label>
+          <p className="mt-1 text-xs text-ink-600 dark:text-ink-400">
+            {saveTranscript
+              ? "Captions and chat are saved for the transcript and summary, auto-deleted after 30 days."
+              : "Captions are shown live only during the call and nothing is saved."}
+          </p>
         </div>
 
         <Button type="submit" loading={creating} className="w-full">

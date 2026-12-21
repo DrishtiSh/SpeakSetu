@@ -70,6 +70,8 @@ function ProfileCard() {
   const [captionsEnabled, setCaptionsEnabled] = useState(true);
   const [captionTextSize, setCaptionTextSize] = useState("md");
   const [captionScript, setCaptionScript] = useState("devanagari");
+  const [captionHighContrast, setCaptionHighContrast] = useState(false);
+  const [captionPosition, setCaptionPosition] = useState("bottom");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [saved, setSaved] = useState(false);
@@ -84,6 +86,8 @@ function ProfileCard() {
         setCaptionsEnabled(data.caption_settings?.enabled ?? true);
         setCaptionTextSize(data.caption_settings?.textSize ?? "md");
         setCaptionScript(data.caption_settings?.script ?? "devanagari");
+        setCaptionHighContrast(data.caption_settings?.highContrast ?? false);
+        setCaptionPosition(data.caption_settings?.position ?? "bottom");
       })
       .catch(() => setLoadError(true))
       .finally(() => setLoading(false));
@@ -109,6 +113,8 @@ function ProfileCard() {
             enabled: captionsEnabled,
             textSize: captionTextSize,
             script: captionScript,
+            highContrast: captionHighContrast,
+            position: captionPosition,
           },
         }),
       });
@@ -212,6 +218,51 @@ function ProfileCard() {
             ))}
           </div>
         </div>
+        <div>
+          <p className="mb-1.5 text-sm text-ink-600 dark:text-ink-300">Caption placement</p>
+          <div className="flex gap-1.5">
+            {[
+              { value: "bottom", label: "Bottom" },
+              { value: "top", label: "Top" },
+            ].map(({ value, label }) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={captionPosition === value}
+                onClick={() => setCaptionPosition(value)}
+                className={`flex-1 rounded-lg border px-2 py-1.5 text-sm font-medium transition-colors ${
+                  captionPosition === value
+                    ? "border-brand-600 bg-brand-600 text-white"
+                    : "border-ink-200 text-ink-600 hover:bg-ink-50 dark:border-ink-700 dark:text-ink-300 dark:hover:bg-ink-800"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <label className="flex items-center justify-between rounded-lg border border-ink-200 px-3 py-2 text-sm dark:border-ink-700">
+          <span className="text-ink-600 dark:text-ink-300">High-contrast captions</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={captionHighContrast}
+            onClick={() => setCaptionHighContrast((v) => !v)}
+            className={`h-5 w-9 shrink-0 rounded-full transition-colors ${
+              captionHighContrast ? "bg-brand-600" : "bg-ink-200 dark:bg-ink-700"
+            }`}
+          >
+            <span
+              className={`block h-4 w-4 translate-x-0.5 rounded-full bg-white transition-transform ${
+                captionHighContrast ? "translate-x-[1.125rem]" : ""
+              }`}
+            />
+          </button>
+        </label>
+        <p className="text-xs text-ink-500 dark:text-ink-400">
+          Captions are auto-generated and may contain errors, especially with background noise or multiple people
+          talking at once.
+        </p>
 
         {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
         {saved && <p className="text-sm text-emerald-700 dark:text-emerald-400">Saved.</p>}

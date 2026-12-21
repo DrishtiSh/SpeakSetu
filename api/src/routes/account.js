@@ -54,11 +54,12 @@ accountRouter.get("/", async (req, res) => {
 });
 
 const CAPTION_TEXT_SIZES = ["sm", "md", "lg"];
+const CAPTION_POSITIONS = ["top", "bottom"];
 
 function isValidCaptionSettings(captionSettings) {
   if (captionSettings == null) return true;
   if (typeof captionSettings !== "object" || Array.isArray(captionSettings)) return false;
-  const { enabled, textSize, script, ...rest } = captionSettings;
+  const { enabled, textSize, script, highContrast, position, ...rest } = captionSettings;
   if (Object.keys(rest).length > 0) return false;
   if (enabled !== undefined && typeof enabled !== "boolean") return false;
   if (textSize !== undefined && !CAPTION_TEXT_SIZES.includes(textSize)) return false;
@@ -66,6 +67,8 @@ function isValidCaptionSettings(captionSettings) {
   // purely a client-side rendering choice (web/src/lib/transliterate.js),
   // independent of what language the viewer themselves speaks.
   if (script !== undefined && !CAPTION_SCRIPTS.includes(script)) return false;
+  if (highContrast !== undefined && typeof highContrast !== "boolean") return false;
+  if (position !== undefined && !CAPTION_POSITIONS.includes(position)) return false;
   return true;
 }
 

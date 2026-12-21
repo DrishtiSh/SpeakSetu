@@ -118,6 +118,10 @@ export default function Transcript() {
             {room.ended_at && (
               <p className="mt-1 text-sm text-ink-600 dark:text-ink-400">Ended {formatWithZone(room.ended_at)}</p>
             )}
+            <p className="mt-1 text-xs text-ink-500 dark:text-ink-400">
+              Captions are auto-generated and may contain errors. This transcript is auto-deleted 30 days after the
+              call.
+            </p>
 
             {summary === null ? (
               <Card className="mt-5 flex items-center gap-3 p-4">

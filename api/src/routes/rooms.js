@@ -98,7 +98,7 @@ roomsRouter.param("id", (req, res, next, id) => {
 
 // POST /api/rooms -> { title, scheduledFor?, requireAdmission?, participantIds?, inviteEmails? } => room
 roomsRouter.post("/", createRoomLimiter, async (req, res) => {
-  const { title, scheduledFor, requireAdmission, participantIds, inviteEmails } = req.body ?? {};
+  const { title, scheduledFor, requireAdmission, saveTranscript, participantIds, inviteEmails } = req.body ?? {};
   if (!title || typeof title !== "string" || !title.trim()) {
     return res.status(400).json({ error: "call_name_required" });
   }
@@ -120,10 +120,10 @@ roomsRouter.post("/", createRoomLimiter, async (req, res) => {
 
   const livekitRoom = `room-${crypto.randomUUID()}`;
   const { rows } = await pool.query(
-    `INSERT INTO rooms (host_id, title, livekit_room, scheduled_for, require_admission)
-     VALUES ($1, $2, $3, $4, $5)
-     RETURNING id, title, status, scheduled_for, require_admission`,
-    [req.user.id, title.trim(), livekitRoom, scheduledFor ?? null, requireAdmission ?? true]
+    `INSERT INTO rooms (host_id, title, livekit_room, scheduled_for, require_admission, save_transcript)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     RETURNING id, title, status, scheduled_for, require_admission, save_transcript`,
+    [req.user.id, title.trim(), livekitRoom, scheduledFor ?? null, requireAdmission ?? true, saveTranscript ?? true]
   );
   const room = rows[0];
 
@@ -288,7 +288,7 @@ roomsRouter.get("/", async (req, res) => {
 // GET /api/rooms/:id -> call details and status
 roomsRouter.get("/:id", async (req, res) => {
   const { rows } = await pool.query(
-    `SELECT id, host_id, title, status, scheduled_for, require_admission, created_at, ended_at
+    `SELECT id, host_id, title, status, scheduled_for, require_admission, save_transcript, created_at, ended_at
      FROM rooms WHERE id = $1`,
     [req.params.id]
   );
@@ -296,7 +296,7 @@ roomsRouter.get("/:id", async (req, res) => {
   res.json(rows[0]);
 });
 
-// PATCH /api/rooms/:id -> { title?, scheduledFor?, requireAdmission? }
+// PATCH /api/rooms/:id -> { title?, scheduledFor?, requireAdmission?, saveTranscript? }
 // Host-only, and only before the call has actually started.
 roomsRouter.patch("/:id", async (req, res) => {
   const { rows } = await pool.query("SELECT id, host_id, status FROM rooms WHERE id = $1", [req.params.id]);
@@ -307,7 +307,7 @@ roomsRouter.patch("/:id", async (req, res) => {
     return res.status(409).json({ error: "call_already_started" });
   }
 
-  const { title, scheduledFor, requireAdmission } = req.body ?? {};
+  const { title, scheduledFor, requireAdmission, saveTranscript } = req.body ?? {};
   if (title != null && (typeof title !== "string" || !title.trim() || title.trim().length > 200)) {
     return res.status(400).json({ error: "call_name_required" });
   }
@@ -321,10 +321,11 @@ roomsRouter.patch("/:id", async (req, res) => {
     `UPDATE rooms SET
        title = COALESCE($2, title),
        scheduled_for = CASE WHEN $3 THEN $4 ELSE scheduled_for END,
-       require_admission = COALESCE($5, require_admission)
+       require_admission = COALESCE($5, require_admission),
+       save_transcript = COALESCE($6, save_transcript)
      WHERE id = $1
-     RETURNING id, title, status, scheduled_for, require_admission`,
-    [req.params.id, title?.trim(), scheduledFor !== undefined, scheduledFor ?? null, requireAdmission]
+     RETURNING id, title, status, scheduled_for, require_admission, save_transcript`,
+    [req.params.id, title?.trim(), scheduledFor !== undefined, scheduledFor ?? null, requireAdmission, saveTranscript]
   );
   res.json(updated[0]);
 });
