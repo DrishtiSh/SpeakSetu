@@ -338,7 +338,7 @@ function Features() {
                 dark:border-ink-800 dark:bg-ink-900 dark:hover:border-brand-700"
             >
               {comingSoon && (
-                <span className="absolute right-5 top-5 rounded-full bg-ink-100 px-2.5 py-1 text-xs font-medium text-ink-600 dark:bg-ink-800 dark:text-ink-300">
+                <span className="absolute right-5 top-5 rounded-full bg-ink-100 px-2.5 py-1 text-xs font-medium text-ink-700 dark:bg-ink-800 dark:text-ink-300">
                   Coming soon
                 </span>
               )}

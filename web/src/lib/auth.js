@@ -80,6 +80,22 @@ export async function resetPassword(token, password) {
   return apiFetch("/api/auth/reset-password", { method: "POST", body: JSON.stringify({ token, password }) });
 }
 
+// If this browser is already logged in as the same account the link
+// verifies, patch the cached user so the "verify your email" banner
+// disappears immediately instead of waiting for a refetch.
+export async function verifyEmail(token) {
+  const data = await apiFetch("/api/auth/verify-email", { method: "POST", body: JSON.stringify({ token }) });
+  const stored = getUser();
+  if (stored && data.user && stored.id === data.user.id) {
+    localStorage.setItem("user", JSON.stringify({ ...stored, email_verified: true }));
+  }
+  return data;
+}
+
+export async function resendVerificationEmail() {
+  return apiFetch("/api/auth/resend-verification", { method: "POST" });
+}
+
 export async function logout() {
   if (getToken()) {
     // best-effort: clear local state regardless of whether this succeeds

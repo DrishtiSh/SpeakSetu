@@ -95,6 +95,8 @@ app.use("/api/auth/register", signupLimiter);
 app.use("/api/auth/guest", guestLimiter);
 app.use("/api/auth/forgot-password", passwordResetLimiter);
 app.use("/api/auth/reset-password", passwordResetLimiter);
+app.use("/api/auth/verify-email", passwordResetLimiter);
+app.use("/api/auth/resend-verification", passwordResetLimiter);
 app.use("/api/auth", authRouter);
 app.use("/api/account", accountRouter);
 app.use("/api/rooms", roomsRouter);

@@ -46,7 +46,7 @@ accountRouter.get("/identities", async (req, res) => {
 
 accountRouter.get("/", async (req, res) => {
   const { rows } = await pool.query(
-    "SELECT id, email, display_name, spoken_language, caption_settings, is_guest FROM users WHERE id = $1",
+    "SELECT id, email, display_name, spoken_language, caption_settings, is_guest, email_verified FROM users WHERE id = $1",
     [req.user.id]
   );
   if (rows.length === 0) return res.status(404).json({ error: "account_not_found" });

@@ -8,6 +8,8 @@ import {
   signToken,
   signResetToken,
   verifyResetToken,
+  signEmailVerifyToken,
+  verifyEmailVerifyToken,
   signOauthState,
   signCalendarConnectState,
   signLinkIdentityState,
@@ -24,6 +26,27 @@ import { frontendOrigin } from "../lib/env.js";
 import { SPOKEN_LANGUAGES } from "../lib/languages.js";
 
 export const authRouter = Router();
+
+// Shared by /register (right after signup) and /resend-verification — a
+// fresh signed link each time, not a stored/reusable code, matching the
+// password-reset flow's pattern. Never lets a failed send (SMTP down, bad
+// credentials) fail the caller: with no SMTP configured this just logs,
+// same as every other optional-email path in this file, and an actual send
+// failure after the account already exists (register) or after we've
+// already told the user "sent" (resend) shouldn't surface as a 500.
+async function sendVerificationEmail(user) {
+  const token = signEmailVerifyToken(user);
+  const verifyUrl = `${frontendOrigin()}/?verify=${encodeURIComponent(token)}`;
+  try {
+    await sendMail({
+      to: user.email,
+      subject: "Verify your SpeakSetu email",
+      text: `Hi ${user.display_name},\n\nVerify your email: ${verifyUrl}\n\nThis link expires in 24 hours. If you didn't create a SpeakSetu account, ignore this email.`,
+    });
+  } catch (err) {
+    console.error("[auth] failed to send verification email:", err.message);
+  }
+}
 
 authRouter.post("/register", async (req, res) => {
   const { password, displayName, spokenLanguage } = req.body ?? {};
@@ -50,10 +73,11 @@ authRouter.post("/register", async (req, res) => {
   const { rows } = await pool.query(
     `INSERT INTO users (email, password_hash, display_name, spoken_language)
      VALUES ($1, $2, $3, $4)
-     RETURNING id, email, display_name, spoken_language`,
+     RETURNING id, email, display_name, spoken_language, email_verified`,
     [email, passwordHash, displayName.trim(), spokenLanguage ?? "en"]
   );
   const user = rows[0];
+  await sendVerificationEmail(user);
   res.status(201).json({ token: signToken(user), user });
 });
 
@@ -65,7 +89,7 @@ authRouter.post("/login", async (req, res) => {
   }
 
   const { rows } = await pool.query(
-    "SELECT id, email, display_name, spoken_language, password_hash FROM users WHERE email = $1",
+    "SELECT id, email, display_name, spoken_language, email_verified, password_hash FROM users WHERE email = $1",
     [email]
   );
   const user = rows[0];
@@ -166,6 +190,44 @@ authRouter.post("/reset-password", async (req, res) => {
 
   await blacklistToken(decoded); // the link is single-use
   res.json({ message: "Password updated. You can log in now." });
+});
+
+// POST /api/auth/verify-email -> { token } => marks the account's email verified.
+authRouter.post("/verify-email", async (req, res) => {
+  const { token } = req.body ?? {};
+  if (!token) return res.status(400).json({ error: "verify_token_required" });
+
+  let decoded;
+  try {
+    decoded = await verifyEmailVerifyToken(token);
+  } catch {
+    return res.status(400).json({ error: "verify_link_invalid" });
+  }
+
+  const { rows } = await pool.query(
+    "UPDATE users SET email_verified = true WHERE id = $1 RETURNING id, email, display_name, spoken_language, email_verified",
+    [decoded.sub]
+  );
+  if (rows.length === 0) return res.status(400).json({ error: "verify_link_invalid" });
+
+  await blacklistToken(decoded); // the link is single-use
+  res.json({ message: "Email verified.", user: rows[0] });
+});
+
+// POST /api/auth/resend-verification -> (authenticated) resends a fresh
+// verification link to my own account's email.
+authRouter.post("/resend-verification", requireAuth, async (req, res) => {
+  if (req.user.isGuest) return res.status(400).json({ error: "guests_have_no_email" });
+
+  const { rows } = await pool.query("SELECT id, email, display_name, email_verified FROM users WHERE id = $1", [
+    req.user.id,
+  ]);
+  const user = rows[0];
+  if (!user) return res.status(404).json({ error: "account_not_found" });
+  if (user.email_verified) return res.status(409).json({ error: "already_verified" });
+
+  await sendVerificationEmail(user);
+  res.json({ message: "Verification email sent." });
 });
 
 // GET /api/auth/:provider/start -> redirects to Google/Microsoft's own
@@ -421,7 +483,7 @@ async function findOrCreateOauthUser(provider, profile) {
   const canLinkByEmail = emailVerified === true;
 
   const { rows: existing } = await pool.query(
-    "SELECT id, email, display_name, spoken_language FROM users WHERE email = $1",
+    "SELECT id, email, display_name, spoken_language, email_verified FROM users WHERE email = $1",
     [email]
   );
   let user = existing[0];
@@ -446,7 +508,7 @@ async function findOrCreateOauthUser(provider, profile) {
     const { rows } = await pool.query(
       `INSERT INTO users (email, password_hash, display_name, email_verified)
        VALUES ($1, $2, $3, $4)
-       RETURNING id, email, display_name, spoken_language`,
+       RETURNING id, email, display_name, spoken_language, email_verified`,
       [email, passwordHash, displayName.slice(0, 80), canLinkByEmail]
     );
     user = rows[0];

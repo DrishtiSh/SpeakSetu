@@ -415,9 +415,18 @@ async def transcribe_and_publish(
     text = await engine.transcribe(samples, 16000, language=language, is_final=is_final)
     if not text:
         return
+    engine_name = engine.name_for(language, is_final)
+    # Caption delay: how long after the speaker actually stopped (end_ms,
+    # wall-clock ms) this text became available to publish -- "how laggy do
+    # captions feel," logged per draft/final and per engine so a slow path
+    # (e.g. a Sarvam final) is visible separately from a fast one (a local
+    # Whisper draft), without needing every segment's raw timing saved to
+    # the database just to answer that.
+    delay_ms = int(time.time() * 1000) - end_ms
+    print(f"[caption_delay] {'final' if is_final else 'draft'} lang={language} engine={engine_name} delay_ms={delay_ms}")
     await publish(
         redis_client, livekit_room, speaker_id, segment_id, text, is_final, start_ms, end_ms,
-        language, engine.name_for(language, is_final),
+        language, engine_name,
     )
 
 

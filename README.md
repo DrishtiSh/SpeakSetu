@@ -46,22 +46,49 @@ Calls, accounts and scheduling work end to end:
   `.ics` download.
 - **Dashboard**: your calls (upcoming/live first, past calls collapsed) and
   an upcoming-calls sidebar.
-- **Live captions (English)**: the `captions/` Python service joins each
-  call as a hidden LiveKit participant, runs Silero VAD per speaker to
-  segment speech on pauses, and transcribes with a self-hosted
-  faster-whisper model — a draft caption every couple of seconds while
-  someone's still talking, replaced by the final text once they pause.
-  Final captions are saved and show up in the transcript. Hindi/Hinglish
-  and the hosted Sarvam engine are still to come.
+- **Live captions (English, Hindi, Hinglish)**: the `captions/` Python
+  service joins each call as a hidden LiveKit participant, runs Silero VAD
+  per speaker to segment speech on pauses, and transcribes with a
+  self-hosted faster-whisper model (a dedicated English model, plus a
+  multilingual one for Hindi/Hinglish) — a draft caption every couple of
+  seconds while someone's still talking, replaced by the final text once
+  they pause. Hindi/Hinglish can optionally use the hosted Sarvam engine
+  instead for the final transcript of each segment (`STT_ENGINE=sarvam`,
+  `SARVAM_API_KEY`) — drafts always stay on the free local model regardless,
+  to avoid a paid API call every couple of seconds. Per-viewer caption
+  settings: text size, high-contrast, top/bottom placement, and — for
+  Hindi/Hinglish — Devanagari or a romanized Latin script. Final captions
+  are saved (unless the host has turned that off, see Privacy below) and
+  show up in the transcript.
 - **After the call**: a searchable transcript of chat, typed-speech, and
   captioned speech, downloadable as text, plus an AI summary with action
   items (Gemini) built from all three, merged in chronological order —
   optional, generated automatically a few seconds after a call ends (so the
   last captions have time to save) if `GEMINI_API_KEY` is set, skipped
   gracefully if it isn't.
+- **Privacy**: a host can turn off saving captions/chat for a call entirely
+  (at creation or live, mid-call) — they're still relayed live to everyone
+  on the call, just never written to the database. Whatever is saved is
+  auto-deleted 30 days after the call ends, regardless of that setting.
+  Anyone joining sees whether this call's transcript is being saved before
+  they join.
 
 Postgres migrations (`api/src/db/migrations/`) run automatically on API
 startup — no separate migration step needed.
+
+## Limitations
+
+**The API process keeps call state in memory, not just in Postgres/Redis** —
+lobby requests, raised hands, who's joined media, per-socket rate-limit
+counters, and the save-transcript setting are all plain in-process `Map`s
+in `api/src/sockets/index.js` (and `express-rate-limit`'s default store is
+in-memory too). Everyone in a given call needs to be talking to the *same*
+API process for these to work. This is fine for the one-process deployment
+this is built for, but it means **the API cannot simply be run as multiple
+replicas behind a load balancer** without first moving that state into
+Redis (which already carries the Socket.IO cross-instance adapter and the
+captions pub/sub, so it's the natural place) — scaling past one API
+instance is a real piece of follow-up work, not a config change.
 
 **Google Calendar, while your Google Cloud project is in "Testing" mode:**
 `calendar.events` is a sensitive scope, so until the OAuth consent screen is
@@ -79,11 +106,12 @@ calendar will just need reconnecting roughly weekly otherwise.
 3. `cd api && npm install && npm run dev` — API on :4000.
 4. `cd web && npm install && npm run dev` — web app on :5173.
 5. `cd captions && pip install -r requirements.txt && python agent.py dev` —
-   captions worker. First run downloads the faster-whisper model
-   (`WHISPER_MODEL_SIZE`, default `base.en`) from Hugging Face, which can
-   take longer than the agent's job-startup timeout — run `python -c
-   "from faster_whisper import WhisperModel; WhisperModel('base.en')"` once
-   beforehand so it's cached.
+   captions worker. First run downloads *two* faster-whisper models
+   (`WHISPER_MODEL_SIZE_EN`, default `base.en`, and `WHISPER_MODEL_SIZE_MULTI`,
+   default `small`, for Hindi/Hinglish) from Hugging Face, which can take
+   longer than the agent's job-startup timeout — run `python -c
+   "from faster_whisper import WhisperModel; WhisperModel('base.en'); WhisperModel('small')"`
+   once beforehand so both are cached.
 
 **On Linux:** `infra/livekit.yaml` points its webhook at
 `host.docker.internal`, which Docker resolves for you on Mac and Windows

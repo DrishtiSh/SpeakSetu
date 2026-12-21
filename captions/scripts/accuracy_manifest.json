@@ -1,0 +1,20 @@
+[
+  {
+    "label": "english",
+    "audio": "fixtures/en.wav",
+    "language": "en",
+    "reference": "The quick brown fox jumps over the lazy dog while the team reviews the quarterly report."
+  },
+  {
+    "label": "hindi",
+    "audio": "fixtures/hi.wav",
+    "language": "hi",
+    "reference": "नमस्ते, आज हम इस परियोजना की प्रगति के बारे में बात करेंगे।"
+  },
+  {
+    "label": "hinglish",
+    "audio": "fixtures/hinglish.wav",
+    "language": "hinglish",
+    "reference": "आज की मीटिंग में हमें प्रोजेक्ट की प्रोग्रेस डिस्कस करनी है।"
+  }
+]

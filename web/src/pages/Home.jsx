@@ -29,6 +29,8 @@ import {
   getToken,
   forgotPassword,
   resetPassword,
+  verifyEmail,
+  resendVerificationEmail,
   oauthStartUrl,
   completeOAuth,
 } from "../lib/auth.js";
@@ -65,6 +67,7 @@ export default function Home() {
   const [params] = useSearchParams();
   const next = params.get("next");
   const resetToken = params.get("reset");
+  const verifyToken = params.get("verify");
   // The backend puts this in the URL *fragment*, not the query string — a
   // signed login token is sensitive enough that it shouldn't end up in
   // browser history or a server/proxy access log, and fragments are never
@@ -110,6 +113,10 @@ export default function Home() {
 
   if (resetToken) {
     return <ResetPasswordScreen token={resetToken} onDone={() => navigate("/")} />;
+  }
+
+  if (verifyToken) {
+    return <VerifyEmailScreen token={verifyToken} onDone={() => navigate("/")} />;
   }
 
   function openAuth(mode) {
@@ -478,6 +485,49 @@ function ForgotPasswordForm({ onBack }) {
   );
 }
 
+function VerifyEmailScreen({ token, onDone }) {
+  const [status, setStatus] = useState("verifying"); // "verifying" | "done" | "error"
+  usePageTitle("Verify email");
+
+  useEffect(() => {
+    verifyEmail(token)
+      .then(() => setStatus("done"))
+      .catch(() => setStatus("error"));
+  }, [token]);
+
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-ink-50 px-6 dark:bg-ink-950">
+      <Card className="w-full max-w-sm p-8 text-center">
+        <div className="mb-6 flex items-center justify-between">
+          <Logo hindi />
+          <ThemeToggle />
+        </div>
+        {status === "verifying" && <p className="text-sm text-ink-600 dark:text-ink-400">Verifying your email…</p>}
+        {status === "done" && (
+          <>
+            <h1 className="text-xl font-semibold text-ink-900 dark:text-white">Email verified</h1>
+            <p className="mt-2 text-sm text-ink-600 dark:text-ink-400">Your email address is confirmed.</p>
+            <Button className="mt-5 w-full" onClick={onDone}>
+              Continue
+            </Button>
+          </>
+        )}
+        {status === "error" && (
+          <>
+            <h1 className="text-xl font-semibold text-ink-900 dark:text-white">Link invalid or expired</h1>
+            <p className="mt-2 text-sm text-ink-600 dark:text-ink-400">
+              This verification link no longer works. You can request a new one from your dashboard.
+            </p>
+            <Button className="mt-5 w-full" onClick={onDone}>
+              Continue
+            </Button>
+          </>
+        )}
+      </Card>
+    </main>
+  );
+}
+
 function ResetPasswordScreen({ token, onDone }) {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -565,6 +615,39 @@ function ResetPasswordScreen({ token, onDone }) {
   );
 }
 
+function VerifyEmailBanner({ email }) {
+  const [sent, setSent] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState(null);
+
+  async function handleResend() {
+    setSending(true);
+    setError(null);
+    try {
+      await resendVerificationEmail();
+      setSent(true);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <div className="mx-auto mt-4 flex max-w-6xl items-center gap-3 px-6">
+      <p className="flex flex-1 items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-700 dark:bg-amber-500/10 dark:text-amber-400">
+        <Mail className="h-4 w-4 shrink-0" aria-hidden="true" />
+        {sent ? `Verification email sent to ${email}.` : error ?? `Verify ${email} to confirm it's really yours.`}
+      </p>
+      {!sent && (
+        <Button variant="secondary" size="sm" onClick={handleResend} loading={sending} className="shrink-0">
+          Resend
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function Dashboard({ user, onLogout }) {
   const [rooms, setRooms] = useState([]);
   const [error, setError] = useState(null);
@@ -572,8 +655,20 @@ function Dashboard({ user, onLogout }) {
   const [joinError, setJoinError] = useState(null);
   const [inviteToast, setInviteToast] = useState(null);
   const [editingRoom, setEditingRoom] = useState(null);
+  // The cached user object (localStorage, seeded at login/register) can go
+  // stale for a session that's been open a while — fetch the current value
+  // once rather than risk showing this banner to someone already verified.
+  const [emailVerified, setEmailVerified] = useState(user.email_verified ?? true);
   const navigate = useNavigate();
   usePageTitle("Dashboard");
+
+  useEffect(() => {
+    if (user.is_guest) return;
+    apiFetch("/api/account")
+      .then((data) => setEmailVerified(!!data.email_verified))
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function refreshRooms() {
     apiFetch("/api/rooms")
@@ -658,6 +753,8 @@ function Dashboard({ user, onLogout }) {
           </p>
         </div>
       )}
+
+      {!user.is_guest && !emailVerified && <VerifyEmailBanner email={user.email} />}
 
       {editingRoom && (
         <EditRoomModal room={editingRoom} onClose={() => setEditingRoom(null)} onSaved={() => { setEditingRoom(null); refreshRooms(); }} />

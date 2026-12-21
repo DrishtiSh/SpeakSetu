@@ -106,6 +106,25 @@ export async function verifyResetToken(token) {
   return decoded;
 }
 
+const EMAIL_VERIFY_TOKEN_TTL = "24h";
+
+export function signEmailVerifyToken(user) {
+  return jwt.sign({ sub: user.id, purpose: "verify_email" }, JWT_SECRET, {
+    expiresIn: EMAIL_VERIFY_TOKEN_TTL,
+    jwtid: crypto.randomUUID(),
+  });
+}
+
+export async function verifyEmailVerifyToken(token) {
+  const decoded = jwt.verify(token, JWT_SECRET);
+  if (decoded.purpose !== "verify_email") throw new Error("not an email-verification token");
+
+  const blacklisted = await pubClient.exists(`bl:${decoded.jti}`);
+  if (blacklisted) throw new Error("verification link already used");
+
+  return decoded;
+}
+
 // A JWT can't be "un-issued" before it expires, so logout blacklists its
 // jti in Redis for exactly the time it would otherwise still be valid.
 export async function blacklistToken(decoded) {

@@ -4,6 +4,8 @@ node_modules/
 dist/
 build/
 .vite/
+test-results/
+playwright-report/
 
 # Python
 __pycache__/

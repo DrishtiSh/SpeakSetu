@@ -633,7 +633,12 @@ export default function Call() {
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center justify-center gap-3 border-t border-white/10 bg-ink-950 py-2">
+        {/* LiveKit's own "Leave" text color (#f91f31) fails WCAG AA contrast
+            against this dark control bar (4.18:1, needs 4.5:1) -- a lighter
+            red clears it without losing the "destructive action" color cue. */}
+        <style>{`.lk-disconnect-button { color: #ff5252; }`}</style>
         <ControlBar controls={{ chat: false, screenShare: true, settings: true }} />
+        <ControlBarDeviceMenuLabels />
         <button
           type="button"
           onClick={toggleHand}
@@ -704,7 +709,7 @@ export default function Call() {
         <button
           type="button"
           onClick={() => togglePanel("participants")}
-          aria-label={`Participants (${participants.length})`}
+          aria-label={`${participants.length} ${participants.length === 1 ? "participant" : "participants"}`}
           className="relative hidden h-9 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-medium text-white hover:bg-white/20 sm:inline-flex"
         >
           <Users className="h-4 w-4" aria-hidden="true" />
@@ -1337,6 +1342,39 @@ function MediaJoinedReporter({ socketRef }) {
 // Watches LiveKit's own connection state; if it's stuck mid-connect for too
 // long (bad server URL, firewall, LiveKit down), surfaces that instead of
 // leaving the page looking frozen forever.
+// A couple of LiveKit's own packaged buttons (components-react has no
+// prop for this) render icon-only with no text, aria-label or title --
+// invisible to screen readers. Patches each from context already in the
+// DOM, and re-runs on DOM changes since LiveKit (re)creates these as
+// tracks are enabled/disabled or tiles come and go, not just once on mount.
+function ControlBarDeviceMenuLabels() {
+  useEffect(() => {
+    function labelButtons() {
+      // The mic/camera device-picker chevron -- its toggle sibling in the
+      // same group carries the "microphone"/"camera" source.
+      document.querySelectorAll(".lk-button-group").forEach((group) => {
+        const source = group.querySelector("[data-lk-source]")?.dataset.lkSource;
+        const menuButton = group.querySelector(".lk-button-menu");
+        if (source && menuButton && !menuButton.getAttribute("aria-label")) {
+          menuButton.setAttribute("aria-label", `Choose ${source}`);
+        }
+      });
+      // Each video tile's corner "pin to focus" toggle -- named after
+      // whoever's tile it's on, read from that tile's own name label.
+      document.querySelectorAll(".lk-focus-toggle-button").forEach((button) => {
+        if (button.getAttribute("aria-label")) return;
+        const name = button.closest(".lk-participant-tile")?.querySelector(".lk-participant-name")?.textContent?.trim();
+        button.setAttribute("aria-label", name ? `Focus on ${name}` : "Focus on this participant");
+      });
+    }
+    labelButtons();
+    const observer = new MutationObserver(labelButtons);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, []);
+  return null;
+}
+
 function ConnectionWatchdog({ onStuck, timeoutMs = 15000 }) {
   const state = useConnectionState();
   useEffect(() => {
