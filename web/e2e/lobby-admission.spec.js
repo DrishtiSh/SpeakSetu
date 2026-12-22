@@ -134,4 +134,21 @@ test.describe("lobby and admission", () => {
     await guestAContext.close();
     await guestBContext.close();
   });
+
+  test("the join privacy notice stays up past the old 4s auto-hide and can be dismissed", async () => {
+    // It's a ~25-word notice -- a flat few-second auto-hide doesn't give
+    // everyone time to read it (WCAG 2.2.1). It must persist until closed,
+    // not just get a longer timer, so wait past what the old 4s timeout
+    // (and a generous margin) would have cleared it at.
+    // Scoped to a <span> -- the same text also exists in a sr-only live
+    // region (for screen readers), which is a separate thing from the
+    // visible, dismissible toast this test is actually checking.
+    const notice = hostPage.locator("span", { hasText: "Everyone in this call can view the transcript afterward" });
+    await expect(notice).toBeVisible();
+    await hostPage.waitForTimeout(6000);
+    await expect(notice).toBeVisible();
+
+    await hostPage.getByRole("button", { name: "Dismiss" }).click();
+    await expect(notice).not.toBeVisible();
+  });
 });

@@ -100,6 +100,21 @@ const forgotPasswordLimiter = rateLimit({
   message: { error: "rate_limited_1h" },
 });
 
+// forgotPasswordLimiter alone caps each *address* at 5/hour from a given
+// IP, but places no cap on how many different addresses that same IP can
+// target -- one machine could still work through a long list of emails,
+// each well under its own 5/hour limit, and get a reset email sent for
+// every one of them. This looser, IP-only backstop catches that: it has no
+// per-email key, so it counts every request from an IP regardless of which
+// address it's for.
+const forgotPasswordIpLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "rate_limited_1h" },
+});
+
 const resetPasswordLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
   limit: 5,
@@ -119,7 +134,7 @@ const verifyEmailLimiter = rateLimit({
 app.use("/api/auth/login", loginLimiter);
 app.use("/api/auth/register", signupLimiter);
 app.use("/api/auth/guest", guestLimiter);
-app.use("/api/auth/forgot-password", forgotPasswordLimiter);
+app.use("/api/auth/forgot-password", forgotPasswordIpLimiter, forgotPasswordLimiter);
 app.use("/api/auth/reset-password", resetPasswordLimiter);
 app.use("/api/auth/verify-email", verifyEmailLimiter);
 // resend-verification is authenticated (requireAuth runs first) and keyed

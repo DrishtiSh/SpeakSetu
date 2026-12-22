@@ -114,7 +114,8 @@ export default function Call() {
   const [chatInput, setChatInput] = useState("");
   const [raisedHands, setRaisedHands] = useState([]); // [{ userId, displayName }]
   const [readAloud, setReadAloud] = useState(true);
-  const [toast, setToast] = useState(null);
+  const [toast, setToast] = useState(null); // { text, persistent } | null
+  const toastTokenRef = useRef(0);
   const [liveMessage, setLiveMessage] = useState("");
   const [requireAdmission, setRequireAdmission] = useState(true);
   const [saveTranscript, setSaveTranscript] = useState(true);
@@ -205,10 +206,19 @@ export default function Call() {
 
   // Defined at component scope (not inside the socket effect below) so it
   // can also be called directly from JSX, e.g. MutedTalkingWarning's onWarn.
-  function flashToast(text) {
-    setToast(text);
+  // toastTokenRef guards against a stale auto-hide timer from an EARLIER,
+  // already-replaced toast clearing a later one that's still showing (most
+  // important for a persist: true toast, which must never be auto-cleared
+  // by some short toast's leftover 4s timer firing after it).
+  function flashToast(text, { persist = false } = {}) {
+    const token = ++toastTokenRef.current;
+    setToast({ text, persistent: persist });
     announce(text);
-    setTimeout(() => setToast(null), 4000);
+    if (!persist) {
+      setTimeout(() => {
+        if (toastTokenRef.current === token) setToast(null);
+      }, 4000);
+    }
   }
 
   useEffect(() => {
@@ -298,10 +308,14 @@ export default function Call() {
           setConnection(tokenInfo);
           if (!joinNoticeShownRef.current) {
             joinNoticeShownRef.current = true;
+            // Long enough (~25 words) that a flat few-second auto-hide
+            // doesn't give everyone time to read it (WCAG 2.2.1) --
+            // persists with a close button instead of a timer.
             flashToast(
               roomInfo.save_transcript
                 ? "Captions are auto-generated and may contain errors. Captions and chat are saved — everyone in this call can view the transcript afterward."
-                : "Captions are auto-generated and may contain errors. Nothing from this call is being saved."
+                : "Captions are auto-generated and may contain errors. Nothing from this call is being saved.",
+              { persist: true }
             );
           }
         })
@@ -1200,8 +1214,18 @@ export default function Call() {
       )}
 
       {toast && (
-        <div className="absolute left-1/2 top-28 -translate-x-1/2 animate-fade-in rounded-full bg-ink-900/95 px-4 py-2 text-sm text-white shadow-popover ring-1 ring-white/10">
-          {toast}
+        <div className="absolute left-1/2 top-28 flex max-w-md -translate-x-1/2 items-start gap-2 animate-fade-in rounded-2xl bg-ink-900/95 px-4 py-2 text-sm text-white shadow-popover ring-1 ring-white/10">
+          <span>{toast.text}</span>
+          {toast.persistent && (
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              aria-label="Dismiss"
+              className="-mr-1 shrink-0 rounded-full p-1 text-ink-300 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
         </div>
       )}
 
