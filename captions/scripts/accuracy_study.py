@@ -7,6 +7,23 @@ engine choice by, not a one-off benchmark run just for this change.
 
 Usage:
     python scripts/accuracy_study.py scripts/accuracy_manifest.json
+    python scripts/accuracy_study.py scripts/real_accuracy_manifest.json   # after fetch_accuracy_dataset.py
+
+Results are printed, and also saved as JSON next to the manifest in
+scripts/results/<manifest name>.json (per-clip rows plus the summary).
+
+Two numbers per engine and language:
+  wer            plain word error rate after normalization (case, punctuation,
+                 "।"). The headline number.
+  wer_romanized  the same, after romanizing any Devanagari on BOTH sides
+                 (scripts/romanize.py, the same rules as the app's Latin-script
+                 captions). Only differs for Hindi/Hinglish: it stops an engine
+                 being marked wrong just for writing "meeting" as "मीटिंग" or the
+                 other way round. Approximate, so quote it next to wer, not
+                 instead of it.
+An engine that returns nothing for a clip scores 1.0 on it and is counted
+under "empty" too, so an API outage shows up instead of silently looking
+like bad accuracy.
 
 The manifest is a JSON list of test cases:
     {"label": "...", "audio": "path/to.wav", "language": "en"|"hi"|"hinglish",
@@ -56,9 +73,11 @@ import numpy as np
 from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from engines.sarvam_engine import SarvamEngine
 from engines.whisper_engine import WhisperEngine, load_english_model, load_multilingual_model
+from romanize import devanagari_to_latin
 
 # Transcription style varies in ways that aren't real errors -- capitalization,
 # a trailing "." vs Devanagari's "।", double spaces -- so both reference and
@@ -92,6 +111,10 @@ def word_error_rate(reference: str, hypothesis: str) -> float:
     return jiwer.wer(reference, hypothesis, reference_transform=NORMALIZE, hypothesis_transform=NORMALIZE)
 
 
+def word_error_rate_romanized(reference: str, hypothesis: str) -> float:
+    return word_error_rate(devanagari_to_latin(reference), devanagari_to_latin(hypothesis or ""))
+
+
 async def transcribe_case(case: dict, whisper_en: WhisperEngine, whisper_multi: WhisperEngine, sarvam: SarvamEngine | None, manifest_dir: Path) -> dict:
     samples, sample_rate = load_wav_as_float32(manifest_dir / case["audio"])
     language = case.get("language", "en")
@@ -102,7 +125,14 @@ async def transcribe_case(case: dict, whisper_en: WhisperEngine, whisper_multi: 
     # Mirrors EngineRouter: only a configured Sarvam key handles Hindi/
     # Hinglish -- English never goes to Sarvam (see engines/__init__.py).
     if sarvam and language in ("hi", "hinglish"):
-        results["sarvam"] = await sarvam.transcribe(samples, sample_rate, language=language)
+        text = await sarvam.transcribe(samples, sample_rate, language=language)
+        if not text:
+            # SarvamEngine returns "" on an HTTP error, timeout or rate limit
+            # (it logs which) -- one retry after a pause, so a momentary
+            # hiccup isn't scored as a completely wrong transcript.
+            await asyncio.sleep(3)
+            text = await sarvam.transcribe(samples, sample_rate, language=language)
+        results["sarvam"] = text
 
     return results
 
@@ -144,7 +174,8 @@ async def main() -> None:
     rows = []
     for case in cases:
         label = case.get("label", case["audio"])
-        print(f"--- {label} ({case.get('language', 'en')}) ---")
+        language = case.get("language", "en")
+        print(f"--- {label} ({language}) ---")
         print(f"  reference:     {case['reference']!r}")
         references = case.get("references", {})
         for engine_name, override in references.items():
@@ -153,18 +184,52 @@ async def main() -> None:
         for engine_name, text in transcripts.items():
             reference = references.get(engine_name, case["reference"])
             error = word_error_rate(reference, text)
-            print(f"  {engine_name:14s} wer={error:.3f}  {text!r}")
-            rows.append({"case": label, "engine": engine_name, "wer": error})
+            error_rom = word_error_rate_romanized(reference, text)
+            print(f"  {engine_name:14s} wer={error:.3f}  wer_romanized={error_rom:.3f}  {text!r}")
+            rows.append({
+                "case": label,
+                "language": language,
+                "engine": engine_name,
+                "reference": reference,
+                "hypothesis": text,
+                "wer": error,
+                "wer_romanized": error_rom,
+                "empty": not (text or "").strip(),
+            })
         print()
 
+    summary = []
     if rows:
-        print("=== Average WER by engine ===")
-        by_engine: dict[str, list[float]] = {}
+        groups: dict[tuple[str, str], list[dict]] = {}
         for row in rows:
-            by_engine.setdefault(row["engine"], []).append(row["wer"])
-        for engine_name, errors in by_engine.items():
-            n = len(errors)
-            print(f"  {engine_name:14s} {sum(errors) / n:.3f}  ({n} case{'s' if n != 1 else ''})")
+            groups.setdefault((row["language"], row["engine"]), []).append(row)
+        print("=== Average WER by language and engine ===")
+        print(f"  {'language':9s} {'engine':14s} {'clips':>5s} {'wer':>6s} {'wer_rom':>8s} {'empty':>5s}")
+        for (language, engine_name), group in sorted(groups.items()):
+            n = len(group)
+            entry = {
+                "language": language,
+                "engine": engine_name,
+                "clips": n,
+                "wer": sum(r["wer"] for r in group) / n,
+                "wer_romanized": sum(r["wer_romanized"] for r in group) / n,
+                "empty": sum(r["empty"] for r in group),
+            }
+            summary.append(entry)
+            print(
+                f"  {language:9s} {engine_name:14s} {n:5d} {entry['wer']:6.3f} "
+                f"{entry['wer_romanized']:8.3f} {entry['empty']:5d}"
+            )
+
+        out_dir = manifest_dir / "results"
+        out_dir.mkdir(exist_ok=True)
+        out_path = out_dir / f"{args.manifest.stem}.json"
+        out_path.write_text(
+            json.dumps({"manifest": args.manifest.name, "summary": summary, "rows": rows}, ensure_ascii=False, indent=2)
+            + "\n",
+            encoding="utf-8",
+        )
+        print(f"\nSaved results to {out_path}")
 
     if sarvam and sarvam._session:
         await sarvam._session.close()

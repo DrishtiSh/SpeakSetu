@@ -68,7 +68,7 @@ import Modal from "../components/ui/Modal.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
 
 const REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "👏", "🎉"];
-const CAPTION_TEXT_SIZE_CLASSES = { sm: "text-sm", md: "text-base", lg: "text-xl" };
+const CAPTION_TEXT_SIZE_CLASSES = { sm: "text-base", md: "text-lg", lg: "text-2xl" };
 
 function getTabId() {
   let id = sessionStorage.getItem("speaksetu_tab_id");
@@ -642,8 +642,48 @@ export default function Call() {
         </div>
       </div>
 
-      <div className="min-h-0 flex-1">
+      <div className="relative min-h-0 flex-1">
         <CallLayout viewMode={viewMode} pinnedIdentity={pinnedIdentity} onTileClick={onTileClick} />
+
+        {/* Not a live region: drafts rewrite this every ~2s, which would flood
+            a screen reader. Finished lines are announced once each via the
+            hidden live region above (liveMessage) instead.
+            Positioned inside the video area (this wrapper is `relative`), not
+            the whole page: the control bar below wraps onto a second row on
+            many screens, and a fixed offset from the page bottom put captions
+            right on top of it. */}
+        {captionsOn && Object.keys(captions).length > 0 && (
+          <div
+            className={`pointer-events-none absolute inset-x-0 z-20 flex flex-col items-center gap-1 px-4 ${
+              captionPosition === "top" ? "top-4" : "bottom-4"
+            }`}
+          >
+            {Object.entries(captions).map(([speakerId, c]) => {
+              const name = participants.find((p) => p.userId === speakerId)?.displayName ?? "Someone";
+              return (
+                <div
+                  key={speakerId}
+                  // A fixed max-height in em (relative to this element's own
+                  // text-size class) plus a bottom-anchored flex column: as the
+                  // paragraph grows past ~3 lines, the overflow is clipped from
+                  // the top, so the newest words stay visible and older text
+                  // scrolls off instead of the whole sentence being truncated.
+                  className={`flex max-h-[4.5em] w-full max-w-3xl flex-col justify-end overflow-hidden rounded-xl px-4 py-2 shadow-soft ${CAPTION_TEXT_SIZE_CLASSES[captionTextSize]} ${
+                    captionHighContrast ? "border-2 border-yellow-300 bg-black" : "bg-black/85"
+                  }`}
+                >
+                  <p
+                    className={`leading-snug ${c.isFinal ? "" : "italic"} ${
+                      captionHighContrast ? "font-bold text-yellow-300" : "text-white"
+                    }`}
+                  >
+                    <span className="font-medium">{name}:</span> {displayCaptionText(c.text, c.lang, captionScript)}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center justify-center gap-3 border-t border-white/10 bg-ink-950 py-2">
@@ -740,6 +780,20 @@ export default function Call() {
             {pendingRequests.length > 0 ? `Lobby (${pendingRequests.length})` : "Lobby"}
           </button>
         )}
+        {/* Wide screens show every secondary control inline and hide the
+            "More" menu below, so caption settings (language you're
+            speaking, script, size, contrast, placement) need their own
+            button here -- otherwise they'd only be reachable on narrow
+            screens. */}
+        <button
+          type="button"
+          onClick={() => togglePanel("captionSettings")}
+          aria-expanded={activePanel === "captionSettings"}
+          className="hidden h-9 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-medium text-white hover:bg-white/20 sm:inline-flex"
+        >
+          <Captions className="h-4 w-4" aria-hidden="true" />
+          Caption settings
+        </button>
         <button
           type="button"
           onClick={() => togglePanel("details")}
@@ -821,41 +875,6 @@ export default function Call() {
         ))}
       </div>
 
-      {/* Not a live region: drafts rewrite this every ~2s, which would flood
-          a screen reader. Finished lines are announced once each via the
-          hidden live region above (liveMessage) instead. */}
-      {captionsOn && Object.keys(captions).length > 0 && (
-        <div
-          className={`pointer-events-none absolute inset-x-0 z-20 flex flex-col items-center gap-1 px-4 ${
-            captionPosition === "top" ? "top-16" : "bottom-24"
-          }`}
-        >
-          {Object.entries(captions).map(([speakerId, c]) => {
-            const name = participants.find((p) => p.userId === speakerId)?.displayName ?? "Someone";
-            return (
-              <div
-                key={speakerId}
-                // A fixed max-height in em (relative to this element's own
-                // text-size class) plus a bottom-anchored flex column: as the
-                // paragraph grows past ~3 lines, the overflow is clipped from
-                // the top, so the newest words stay visible and older text
-                // scrolls off instead of the whole sentence being truncated.
-                className={`flex max-h-[4.5em] w-full max-w-xl flex-col justify-end overflow-hidden rounded-lg px-3 py-1.5 shadow-soft ${CAPTION_TEXT_SIZE_CLASSES[captionTextSize]} ${
-                  captionHighContrast ? "border-2 border-yellow-300 bg-black" : "bg-ink-950/80"
-                }`}
-              >
-                <p
-                  className={`leading-snug ${c.isFinal ? "" : "italic opacity-80"} ${
-                    captionHighContrast ? "font-bold text-yellow-300" : "text-white"
-                  }`}
-                >
-                  <span className="font-medium">{name}:</span> {displayCaptionText(c.text, c.lang, captionScript)}
-                </p>
-              </div>
-            );
-          })}
-        </div>
-      )}
 
       {activePanel === "details" && (
         <FloatingPanel title="Call details" onClose={() => setActivePanel(null)} labelledBy="call-details-title">

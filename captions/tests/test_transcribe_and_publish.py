@@ -103,3 +103,19 @@ async def test_time_to_first_draft_is_logged_only_when_requested(capsys):
     assert "engine=faster_whisper" in out
     ms = int(out.split("ms=")[1].split()[0])
     assert 0 <= ms < 5000
+
+
+async def test_placeholder_is_a_draft_that_is_never_saved_or_announced():
+    # Saved transcripts and screen-reader announcements only ever use
+    # finals (sockets/index.js, Call.jsx), so publishing the placeholder as
+    # a draft is what keeps "…" out of both.
+    redis_client = AsyncMock()
+    await agent.publish_placeholder(redis_client, "room-x", "speaker-1", "seg-1", 1000, "hi")
+    channel, raw_message = redis_client.publish.call_args[0]
+    assert channel == agent.CAPTIONS_CHANNEL
+    message = json.loads(raw_message)
+    assert message["text"] == agent.PLACEHOLDER_TEXT
+    assert message["isFinal"] is False
+    assert message["segmentId"] == "seg-1"
+    assert message["lang"] == "hi"
+    assert message["engine"] == "placeholder"

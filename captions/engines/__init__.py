@@ -8,14 +8,20 @@ from .sarvam_engine import SarvamEngine
 
 
 class EngineRouter(SttEngine):
-    """Picks a backend per call based on the speaker's language AND whether
-    this is a draft or a final (see base.py's docstring for why that
-    matters): English always stays on the local base.en model. Hindi and
-    Hinglish drafts always stay on the local multilingual model too --
-    Sarvam is a paid REST call per request, and a throwaway draft isn't
-    worth that cost every ~2 seconds. Only a Hindi/Hinglish FINAL goes to
-    Sarvam, and only when it's configured; otherwise it falls back to the
-    same local multilingual model.
+    """Picks a backend per call based on the speaker's language: English
+    always stays on the local base.en model. Hindi and Hinglish go to
+    Sarvam whenever it's configured -- finals AND drafts -- and fall back to
+    the local multilingual Whisper model only when it isn't.
+
+    Hindi/Hinglish drafts used to stay on local Whisper `small` to avoid a
+    paid call every ~2 seconds, but the accuracy study
+    (scripts/accuracy_study.py on 90 real clips) showed that model at ~59%
+    word error rate on Hindi and ~82% on Hinglish, vs ~11% / ~47% for
+    Sarvam. Those drafts were mostly garbled text that then visibly flipped
+    to a different final. agent.py now keeps the cost down differently: a
+    "…" placeholder while someone starts talking, and a Sarvam draft only
+    every SARVAM_DRAFT_INTERVAL_S seconds of continuous speech (see
+    caption_speaker), instead of a Whisper draft every 2 seconds.
     """
 
     def __init__(self, whisper_en: WhisperEngine, whisper_multi: WhisperEngine, sarvam: SarvamEngine | None):
@@ -23,19 +29,25 @@ class EngineRouter(SttEngine):
         self._whisper_multi = whisper_multi
         self._sarvam = sarvam
 
+    def uses_hosted_engine(self, language: str) -> bool:
+        """True when this language's captions come from Sarvam (a paid,
+        per-request API) rather than a local model -- agent.py uses this to
+        switch to sparse drafts plus a "…" placeholder for that speaker."""
+        return language in ("hi", "hinglish") and self._sarvam is not None
+
     async def transcribe(self, samples: np.ndarray, sample_rate: int, language: str = "en", is_final: bool = True) -> str:
         if language in ("hi", "hinglish"):
-            if is_final and self._sarvam:
+            if self._sarvam:
                 return await self._sarvam.transcribe(samples, sample_rate, language)
             return await self._whisper_multi.transcribe(samples, sample_rate)
         return await self._whisper_en.transcribe(samples, sample_rate)
 
     def name_for(self, language: str, is_final: bool) -> str:
         """Which backend transcribe() will actually use — for
-        caption_segments.engine (record-keeping, and the planned Whisper-
-        vs-Sarvam accuracy study), not for picking the engine itself.
+        caption_segments.engine (record-keeping, and the Whisper-vs-Sarvam
+        accuracy study), not for picking the engine itself.
         """
-        return "sarvam" if (language in ("hi", "hinglish") and is_final and self._sarvam) else "faster_whisper"
+        return "sarvam" if self.uses_hosted_engine(language) else "faster_whisper"
 
 
 def build_engine(*, whisper_en_model=None, whisper_multi_model=None) -> EngineRouter:
@@ -47,8 +59,14 @@ def build_engine(*, whisper_en_model=None, whisper_multi_model=None) -> EngineRo
     wants_sarvam = os.environ.get("STT_ENGINE", "faster_whisper") == "sarvam"
     sarvam_key = os.environ.get("SARVAM_API_KEY", "").strip()
     sarvam = SarvamEngine(sarvam_key) if (wants_sarvam and sarvam_key) else None
+    if sarvam is None:
+        print(
+            "[engines] WARNING: Sarvam isn't configured (STT_ENGINE=sarvam plus SARVAM_API_KEY), so Hindi and "
+            "Hinglish captions will use local Whisper. In the accuracy study that was ~59% word error rate on "
+            "Hindi and ~82% on Hinglish, vs ~11% / ~47% with Sarvam. English is unaffected."
+        )
     whisper_en = WhisperEngine(whisper_en_model or load_english_model(), "en")
-    # Always loaded, even when Sarvam handles finals: every Hindi/Hinglish
-    # DRAFT still needs it (see EngineRouter above).
+    # Always loaded: it's the Hindi/Hinglish fallback whenever Sarvam isn't
+    # configured, and a speaker can switch language mid-call.
     whisper_multi = WhisperEngine(whisper_multi_model or load_multilingual_model(), "hi")
     return EngineRouter(whisper_en, whisper_multi, sarvam)

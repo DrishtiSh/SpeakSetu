@@ -1,0 +1,4 @@
+-r requirements-dev.txt
+# Extra packages for scripts/fetch_accuracy_dataset.py
+huggingface_hub
+pyarrow

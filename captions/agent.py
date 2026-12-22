@@ -71,6 +71,25 @@ DRAFT_INTERVAL_S = 2.0
 # compounds until captions fall behind.
 DRAFT_WINDOW_SAMPLES = 10 * SAMPLE_RATE
 
+# Speakers whose captions come from Sarvam (Hindi/Hinglish with a key set --
+# see EngineRouter.uses_hosted_engine) get a different draft pattern, since
+# every Sarvam call is a paid request:
+#   - a "…" placeholder the moment they start talking, so viewers can see
+#     who's speaking without a garbled local-model guess first;
+#   - a real Sarvam draft only once they've been talking for
+#     SARVAM_DRAFT_INTERVAL_S (and every that-many seconds after), so a long
+#     sentence still shows words before the pause; short phrases just get
+#     the final. Set SARVAM_DRAFT_INTERVAL_S=0 for finals only -- the
+#     placeholder is then refreshed instead, so it doesn't time out on
+#     screen during a long sentence.
+SARVAM_DRAFT_INTERVAL_S = float(os.environ.get("SARVAM_DRAFT_INTERVAL_S", "4"))
+# Sarvam's REST API takes at most 30 s per request -- a draft only needs the
+# recent words anyway, since the caption box shows the newest lines.
+HOSTED_DRAFT_WINDOW_SAMPLES = 25 * SAMPLE_RATE
+PLACEHOLDER_TEXT = "…"
+# The browser clears a speaker's caption 5 s after their last update.
+PLACEHOLDER_REFRESH_S = 3.0
+
 # How long to wait, once the room looks empty, before actually leaving.
 # LiveKit doesn't send this agent back into a room that still exists, so if
 # the one remaining person's reload/reconnect looks (briefly) like an empty
@@ -319,6 +338,7 @@ async def caption_speaker(
     last_draft_at = 0.0
     draft_task: asyncio.Task | None = None
     first_draft_sent = False
+    last_placeholder_at = 0.0
 
     # Mirrors draft_chunks but is never truncated to the trailing window —
     # draft_chunks gets collapsed to DRAFT_WINDOW_SAMPLES every time a draft
@@ -351,6 +371,7 @@ async def caption_speaker(
                 full_chunks = list(draft_chunks)
                 last_draft_at = time.time()
                 first_draft_sent = False
+                last_placeholder_at = 0.0
 
             elif event.type == vad_module.VADEventType.INFERENCE_DONE:
                 if not segment_id or not event.speaking:
@@ -359,6 +380,34 @@ async def caption_speaker(
                 draft_chunks.extend(new_frames)
                 full_chunks.extend(new_frames)
                 now = time.time()
+                language = speaker_languages.get(speaker_id, DEFAULT_SPEAKER_LANGUAGE)
+
+                if getattr(engine, "uses_hosted_engine", lambda _lang: False)(language):
+                    # Sarvam speaker: placeholder + sparse Sarvam drafts (see
+                    # SARVAM_DRAFT_INTERVAL_S above), never a local draft.
+                    sparse_drafts = SARVAM_DRAFT_INTERVAL_S > 0
+                    if not first_draft_sent and (
+                        last_placeholder_at == 0.0
+                        or (not sparse_drafts and now - last_placeholder_at >= PLACEHOLDER_REFRESH_S)
+                    ):
+                        last_placeholder_at = now
+                        await publish_placeholder(redis_client, livekit_room, speaker_id, segment_id, start_ms, language)
+                    if not sparse_drafts or now - last_draft_at < SARVAM_DRAFT_INTERVAL_S:
+                        continue
+                    if draft_task and not draft_task.done():
+                        continue
+                    last_draft_at = now
+                    samples = np.concatenate(full_chunks)[-HOSTED_DRAFT_WINDOW_SAMPLES:]
+                    draft_task = asyncio.create_task(
+                        transcribe_and_publish(
+                            engine, redis_client, livekit_room, speaker_id,
+                            segment_id, samples, start_ms, int(now * 1000), False,
+                            language, is_first_draft=not first_draft_sent,
+                        )
+                    )
+                    first_draft_sent = True
+                    continue
+
                 if now - last_draft_at < DRAFT_INTERVAL_S:
                     continue
                 if draft_task and not draft_task.done():
@@ -370,7 +419,6 @@ async def caption_speaker(
                 if samples.size > DRAFT_WINDOW_SAMPLES:
                     samples = samples[-DRAFT_WINDOW_SAMPLES:]
                     draft_chunks = [samples]  # collapse so future ticks don't re-grow from the full history
-                language = speaker_languages.get(speaker_id, DEFAULT_SPEAKER_LANGUAGE)
                 draft_task = asyncio.create_task(
                     transcribe_and_publish(
                         engine, redis_client, livekit_room, speaker_id,
@@ -445,6 +493,19 @@ async def transcribe_and_publish(
     await publish(
         redis_client, livekit_room, speaker_id, segment_id, text, is_final, start_ms, end_ms,
         language, engine_name,
+    )
+
+
+async def publish_placeholder(redis_client, livekit_room, speaker_id, segment_id, start_ms, language):
+    """A "…" draft for a Sarvam speaker who's just started talking -- shows
+    who's speaking right away. It's a draft (isFinal False), so the browser
+    replaces it with the real text under the same segment id, screen readers
+    never announce it (they only hear finals), and it's never saved to the
+    transcript (only finals are)."""
+    now_ms = int(time.time() * 1000)
+    await publish(
+        redis_client, livekit_room, speaker_id, segment_id, PLACEHOLDER_TEXT, False, start_ms, now_ms,
+        language, "placeholder",
     )
 
 

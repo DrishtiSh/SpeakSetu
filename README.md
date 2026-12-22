@@ -52,10 +52,13 @@ Calls, accounts and scheduling work end to end:
   self-hosted faster-whisper model (a dedicated English model, plus a
   multilingual one for Hindi/Hinglish) — a draft caption every couple of
   seconds while someone's still talking, replaced by the final text once
-  they pause. Hindi/Hinglish can optionally use the hosted Sarvam engine
-  instead for the final transcript of each segment (`STT_ENGINE=sarvam`,
-  `SARVAM_API_KEY`) — drafts always stay on the free local model regardless,
-  to avoid a paid API call every couple of seconds. Per-viewer caption
+  they pause. **Hindi/Hinglish should use the hosted Sarvam engine**
+  (`STT_ENGINE=sarvam`, `SARVAM_API_KEY`) — local Whisper is far less
+  accurate at both (see Caption accuracy below). With Sarvam on, a
+  Hindi/Hinglish speaker gets a "…" placeholder as soon as they start
+  talking, a Sarvam draft every `SARVAM_DRAFT_INTERVAL_S` seconds (default
+  4) during longer speech, and the final when they pause; short phrases go
+  straight from "…" to the final. Per-viewer caption
   settings: text size, high-contrast, top/bottom placement, and — for
   Hindi/Hinglish — Devanagari or a romanized Latin script. Final captions
   are saved (unless the host has turned that off, see Privacy below) and
@@ -75,6 +78,35 @@ Calls, accounts and scheduling work end to end:
 
 Postgres migrations (`api/src/db/migrations/`) run automatically on API
 startup — no separate migration step needed.
+
+## Caption accuracy
+
+Measured with `captions/scripts/accuracy_study.py` on 90 real,
+human-transcribed clips (30 per language, 3–12 s each), built by
+`captions/scripts/fetch_accuracy_dataset.py` from public datasets. Word
+error rate (WER), lower is better:
+
+| Language | Dataset | Engine | Mean WER | Median WER |
+|---|---|---|---|---|
+| English (Indian accents) | Svarah (AI4Bharat) | Whisper `base.en` | 13.6% | 8.4% |
+| Hindi | FLEURS hi_in (Google) | Whisper `small` | 58.7% | 56.2% |
+| Hindi | FLEURS hi_in (Google) | Sarvam `saaras:v4` | **11.3%** | 6.2% |
+| Hinglish | MUCS 2021 Hindi-English | Whisper `small` | 81.6% | 87.8% |
+| Hinglish | MUCS 2021 Hindi-English | Sarvam `saaras:v4` (codemix) | **46.9%** | 46.9% |
+
+Sarvam beat Whisper on all 30 Hindi clips, and on 28 of 30 Hinglish clips
+(2 ties). Whisper returned nothing at all for 6 of the Hinglish clips. This
+is why Hindi/Hinglish captions go to Sarvam whenever it's configured.
+
+Caveats: FLEURS is read speech (cleaner than a real call, and Whisper may
+have seen it in training). Some MUCS clip boundaries are loose and its own
+transcripts are inconsistent (e.g. "pallindrome", Thunderbird in
+Devanagari), which pushes both engines' Hinglish numbers up. 30 clips per
+language is enough to compare engines, not to pin exact percentages. Many
+English errors are names and number formatting ("3" vs "three"). Full
+per-clip results: `captions/scripts/results/real_accuracy_manifest.json`.
+Dataset credits and licences: `captions/scripts/real_data/ATTRIBUTION.md`
+(created by the fetch script).
 
 ## Limitations
 

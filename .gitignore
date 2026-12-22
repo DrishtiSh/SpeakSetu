@@ -32,3 +32,7 @@ npm-debug.log*
 # Docker volumes (if bind-mounted locally)
 infra/pgdata/
 infra/redisdata/
+
+# Accuracy-study downloads and generated clips (scripts/fetch_accuracy_dataset.py)
+captions/scripts/.cache/
+captions/scripts/real_data/
