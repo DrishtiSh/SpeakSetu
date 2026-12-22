@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import express, { Router } from "express";
 import { rateLimit } from "express-rate-limit";
+import { shouldSkipRateLimits } from "../lib/rateLimits.js";
 
 import { pool } from "../db/pool.js";
 import {
@@ -221,6 +222,7 @@ authRouter.post("/verify-email", async (req, res) => {
 // verification email should each get their own 5/hour quota, not fight
 // over one shared bucket the way an IP-keyed limiter would force on them.
 const resendVerificationLimiter = rateLimit({
+  skip: shouldSkipRateLimits,
   windowMs: 60 * 60 * 1000,
   limit: 5,
   standardHeaders: true,

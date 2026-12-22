@@ -7,6 +7,7 @@ import http from "node:http";
 import express from "express";
 import cors from "cors";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
+import { shouldSkipRateLimits } from "./lib/rateLimits.js";
 import { Server } from "socket.io";
 import { createAdapter } from "@socket.io/redis-adapter";
 
@@ -38,6 +39,13 @@ if (missing.length > 0) {
 }
 
 const app = express();
+// Behind a reverse proxy (deploy/Caddyfile), req.ip would otherwise be the
+// proxy's own address for every visitor -- and the rate limits are keyed by
+// IP, so everyone would share one quota. TRUST_PROXY is the number of proxy
+// hops in front of the API: 1 in the Docker deployment, unset locally.
+if (process.env.TRUST_PROXY) {
+  app.set("trust proxy", Number(process.env.TRUST_PROXY));
+}
 app.use(cors({ origin: frontendOrigin() }));
 
 // Mounted ahead of express.json(): LiveKit signs the raw request body, and
@@ -55,6 +63,7 @@ app.get("/health", (_req, res) => res.json({ ok: true }));
 // shared IP) would lock each other out. Split per the actual abuse each
 // endpoint invites; log-out gets no limit at all.
 const loginLimiter = rateLimit({
+  skip: shouldSkipRateLimits,
   windowMs: 15 * 60 * 1000,
   limit: 10,
   standardHeaders: true,
@@ -67,6 +76,7 @@ const loginLimiter = rateLimit({
 });
 
 const signupLimiter = rateLimit({
+  skip: shouldSkipRateLimits,
   windowMs: 60 * 60 * 1000,
   limit: 10,
   standardHeaders: true,
@@ -75,6 +85,7 @@ const signupLimiter = rateLimit({
 });
 
 const guestLimiter = rateLimit({
+  skip: shouldSkipRateLimits,
   windowMs: 15 * 60 * 1000,
   limit: 100,
   standardHeaders: true,
@@ -89,6 +100,7 @@ const guestLimiter = rateLimit({
 // resetting a forgotten password too, even though the two are unrelated.
 // Split so each route's quota is its own.
 const forgotPasswordLimiter = rateLimit({
+  skip: shouldSkipRateLimits,
   windowMs: 60 * 60 * 1000,
   limit: 5,
   standardHeaders: true,
@@ -108,6 +120,7 @@ const forgotPasswordLimiter = rateLimit({
 // per-email key, so it counts every request from an IP regardless of which
 // address it's for.
 const forgotPasswordIpLimiter = rateLimit({
+  skip: shouldSkipRateLimits,
   windowMs: 60 * 60 * 1000,
   limit: 20,
   standardHeaders: true,
@@ -116,6 +129,7 @@ const forgotPasswordIpLimiter = rateLimit({
 });
 
 const resetPasswordLimiter = rateLimit({
+  skip: shouldSkipRateLimits,
   windowMs: 60 * 60 * 1000,
   limit: 5,
   standardHeaders: true,
@@ -124,6 +138,7 @@ const resetPasswordLimiter = rateLimit({
 });
 
 const verifyEmailLimiter = rateLimit({
+  skip: shouldSkipRateLimits,
   windowMs: 60 * 60 * 1000,
   limit: 5,
   standardHeaders: true,
@@ -169,6 +184,10 @@ registerSockets(io);
 subscribeToCaptions(io, captionsSubClient);
 
 const port = process.env.PORT ?? 4000;
+
+if (shouldSkipRateLimits()) {
+  console.warn("[rate-limit] DISABLE_RATE_LIMITS=true -- every rate limit is OFF. Local development only.");
+}
 
 runMigrations()
   .then(() => {

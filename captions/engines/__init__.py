@@ -50,6 +50,18 @@ class EngineRouter(SttEngine):
         return "sarvam" if self.uses_hosted_engine(language) else "faster_whisper"
 
 
+class _LazyWhisper:
+    """Loads the multilingual Whisper model on first use instead of at startup."""
+
+    def __init__(self):
+        self._engine = None
+
+    async def transcribe(self, samples, sample_rate, language="hi", is_final=True):
+        if self._engine is None:
+            self._engine = WhisperEngine(load_multilingual_model(), "hi")
+        return await self._engine.transcribe(samples, sample_rate)
+
+
 def build_engine(*, whisper_en_model=None, whisper_multi_model=None) -> EngineRouter:
     # STT_ENGINE opts Hindi/Hinglish FINALS into Sarvam; it has no effect on
     # English, and no effect on drafts (see EngineRouter's docstring).
@@ -66,6 +78,12 @@ def build_engine(*, whisper_en_model=None, whisper_multi_model=None) -> EngineRo
             "Hindi and ~82% on Hinglish, vs ~11% / ~47% with Sarvam. English is unaffected."
         )
     whisper_en = WhisperEngine(whisper_en_model or load_english_model(), "en")
+    if sarvam is not None and whisper_multi_model is None:
+        # Sarvam handles every Hindi/Hinglish draft and final, so the
+        # multilingual model would sit unused -- load it only if a call
+        # somehow needs it (it never should while Sarvam is configured),
+        # saving ~0.5 GB of RAM per worker process on a small server.
+        return EngineRouter(whisper_en, _LazyWhisper(), sarvam)
     # Always loaded: it's the Hindi/Hinglish fallback whenever Sarvam isn't
     # configured, and a speaker can switch language mid-call.
     whisper_multi = WhisperEngine(whisper_multi_model or load_multilingual_model(), "hi")

@@ -525,4 +525,12 @@ async def publish(redis_client, livekit_room, speaker_id, segment_id, text, is_f
 
 
 if __name__ == "__main__":
-    cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint, prewarm_fnc=prewarm))
+    # Each job (one call) runs in its own process, and every process loads the
+    # speech models in prewarm. On a small server, keep few idle processes
+    # waiting (AGENT_IDLE_PROCESSES, e.g. 1) so they don't each hold a copy of
+    # the models; locally the library default is fine. Loading the models can
+    # also take longer than the default startup timeout on a small CPU.
+    options = {"entrypoint_fnc": entrypoint, "prewarm_fnc": prewarm, "initialize_process_timeout": 120}
+    if os.environ.get("AGENT_IDLE_PROCESSES"):
+        options["num_idle_processes"] = int(os.environ["AGENT_IDLE_PROCESSES"])
+    cli.run_app(WorkerOptions(**options))

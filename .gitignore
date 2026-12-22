@@ -36,3 +36,7 @@ infra/redisdata/
 # Accuracy-study downloads and generated clips (scripts/fetch_accuracy_dataset.py)
 captions/scripts/.cache/
 captions/scripts/real_data/
+
+# Production secrets
+deploy/.env
+backups/

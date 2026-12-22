@@ -1,0 +1,17 @@
+# One address for everything: the React app, plus the API and Socket.IO
+# behind it. Caddy gets and renews the HTTPS certificate on its own.
+{$SITE_HOST} {
+	encode zstd gzip
+
+	@backend path /api/* /socket.io/* /health
+	handle @backend {
+		reverse_proxy api:4000
+	}
+
+	handle {
+		root * /srv
+		# Client-side routes (/rooms/..., /account) all serve index.html.
+		try_files {path} /index.html
+		file_server
+	}
+}

@@ -1,0 +1,80 @@
+# Production stack for one server. Run from this folder:
+#   docker compose up -d --build
+# Video/audio go through LiveKit Cloud, so no media ports are opened here --
+# only 80/443 (Caddy). Postgres and Redis are reachable only inside Docker.
+name: speaksetu
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: speaksetu
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      POSTGRES_DB: speaksetu
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U speaksetu -d speaksetu"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    restart: unless-stopped
+
+  api:
+    build: ../api
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      TRUST_PROXY: "1"
+      DATABASE_URL: postgres://speaksetu:${POSTGRES_PASSWORD}@postgres:5432/speaksetu
+      REDIS_URL: redis://redis:6379
+      API_BASE_URL: https://${SITE_HOST}
+      CORS_ORIGIN: https://${SITE_HOST}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    restart: unless-stopped
+
+  captions:
+    build: ../captions
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379
+      AGENT_IDLE_PROCESSES: "1"
+    depends_on:
+      - redis
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ../web
+      args:
+        VITE_API_BASE: https://${SITE_HOST}
+    environment:
+      SITE_HOST: ${SITE_HOST:?set SITE_HOST in deploy/.env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  caddy_data:
+  caddy_config:

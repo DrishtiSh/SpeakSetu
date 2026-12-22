@@ -131,6 +131,10 @@ an "unverified app" warning on the consent screen. Fine for a demo or a
 self-hosted instance with a short, known list of users; a connected
 calendar will just need reconnecting roughly weekly otherwise.
 
+## Deploying
+
+See [deploy/README.md](deploy/README.md): one Azure VM (Docker Compose, Caddy for HTTPS) plus LiveKit Cloud for video.
+
 ## Running it locally
 
 1. `cp .env.example .env` and fill in secrets.

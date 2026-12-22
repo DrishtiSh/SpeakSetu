@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
+import { shouldSkipRateLimits } from "../lib/rateLimits.js";
 import { AccessToken } from "livekit-server-sdk";
 
 import { pool } from "../db/pool.js";
@@ -80,6 +81,7 @@ const MAX_INVITE_EMAILS = 20;
 // repeatedly creating calls with new invite lists would be an easy way to
 // use this server to spam arbitrary addresses.
 const createRoomLimiter = rateLimit({
+  skip: shouldSkipRateLimits,
   windowMs: 60 * 60 * 1000,
   limit: 20,
   standardHeaders: true,
