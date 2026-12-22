@@ -15,6 +15,9 @@
     "label": "hinglish",
     "audio": "fixtures/hinglish.wav",
     "language": "hinglish",
-    "reference": "आज की मीटिंग में हमें प्रोजेक्ट की प्रोग्रेस डिस्कस करनी है।"
+    "reference": "आज की मीटिंग में हमें प्रोजेक्ट की प्रोग्रेस डिस्कस करनी है।",
+    "references": {
+      "sarvam": "आज की meeting में हमें project की progress discuss करनी है।"
+    }
   }
 ]

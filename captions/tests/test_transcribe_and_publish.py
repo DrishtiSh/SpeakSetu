@@ -78,3 +78,28 @@ async def test_caption_delay_is_logged(capsys):
     assert "engine=faster_whisper" in out
     delay_ms = int(out.split("delay_ms=")[1].split()[0])
     assert 0 <= delay_ms < 5000
+
+
+async def test_time_to_first_draft_is_logged_only_when_requested(capsys):
+    engine = _engine(text="hi", name="faster_whisper")
+    redis_client = AsyncMock()
+    start_ms = int(time.time() * 1000) - 400  # segment started 400ms ago
+    end_ms = start_ms + 350
+
+    await agent.transcribe_and_publish(
+        engine, redis_client, "room-x", "speaker-1", "seg-1",
+        np.zeros(100, dtype=np.float32), start_ms, end_ms, False, "en",
+    )
+    assert "[time_to_first_draft]" not in capsys.readouterr().out
+
+    await agent.transcribe_and_publish(
+        engine, redis_client, "room-x", "speaker-1", "seg-1",
+        np.zeros(100, dtype=np.float32), start_ms, end_ms, False, "en",
+        is_first_draft=True,
+    )
+    out = capsys.readouterr().out
+    assert "[time_to_first_draft]" in out
+    assert "lang=en" in out
+    assert "engine=faster_whisper" in out
+    ms = int(out.split("ms=")[1].split()[0])
+    assert 0 <= ms < 5000

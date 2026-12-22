@@ -604,7 +604,10 @@ async function saveTranscriptEnabled(roomId) {
 // deleted (the host can still end the call and delete it entirely, or wait
 // for the 30-day retention job).
 async function handleSetSaveTranscript(io, socket, payload) {
-  if (!canManage(socket) || !socket.data.roomId) return;
+  // The real host only, not canManage's host-or-cohost — a privacy setting
+  // this consequential (what gets kept vs. discarded for everyone in the
+  // call) shouldn't be delegable the way muting or lobby admission is.
+  if (!socket.data.isHost || !socket.data.roomId) return;
   const saveTranscript = !!payload?.saveTranscript;
   const roomId = socket.data.roomId;
   await pool.query("UPDATE rooms SET save_transcript = $1 WHERE id = $2", [saveTranscript, roomId]);

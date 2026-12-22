@@ -318,6 +318,7 @@ async def caption_speaker(
     draft_chunks: list[np.ndarray] = []
     last_draft_at = 0.0
     draft_task: asyncio.Task | None = None
+    first_draft_sent = False
 
     # Mirrors draft_chunks but is never truncated to the trailing window —
     # draft_chunks gets collapsed to DRAFT_WINDOW_SAMPLES every time a draft
@@ -349,6 +350,7 @@ async def caption_speaker(
                 draft_chunks = [frame_to_float32(f) for f in event.frames]
                 full_chunks = list(draft_chunks)
                 last_draft_at = time.time()
+                first_draft_sent = False
 
             elif event.type == vad_module.VADEventType.INFERENCE_DONE:
                 if not segment_id or not event.speaking:
@@ -373,9 +375,10 @@ async def caption_speaker(
                     transcribe_and_publish(
                         engine, redis_client, livekit_room, speaker_id,
                         segment_id, samples, start_ms, int(now * 1000), False,
-                        language,
+                        language, is_first_draft=not first_draft_sent,
                     )
                 )
+                first_draft_sent = True
 
             elif event.type == vad_module.VADEventType.END_OF_SPEECH:
                 if segment_id:
@@ -408,7 +411,8 @@ async def caption_speaker(
 
 
 async def transcribe_and_publish(
-    engine, redis_client, livekit_room, speaker_id, segment_id, samples, start_ms, end_ms, is_final, language
+    engine, redis_client, livekit_room, speaker_id, segment_id, samples, start_ms, end_ms, is_final, language,
+    is_first_draft=False,
 ):
     if samples.size == 0:
         return
@@ -416,14 +420,28 @@ async def transcribe_and_publish(
     if not text:
         return
     engine_name = engine.name_for(language, is_final)
-    # Caption delay: how long after the speaker actually stopped (end_ms,
-    # wall-clock ms) this text became available to publish -- "how laggy do
-    # captions feel," logged per draft/final and per engine so a slow path
-    # (e.g. a Sarvam final) is visible separately from a fast one (a local
-    # Whisper draft), without needing every segment's raw timing saved to
-    # the database just to answer that.
-    delay_ms = int(time.time() * 1000) - end_ms
+    now_ms = int(time.time() * 1000)
+    # Caption delay: how long after end_ms -- when *this agent's* VAD
+    # reported the pause, not the instant the speaker actually stopped --
+    # this text became available to publish. It covers transcription time
+    # (plus any wait for a final's exclusive lock, see final_in_progress)
+    # only: it does NOT include Silero's own pause-confirmation latency
+    # (VAD waits for a bit of trailing silence before firing END_OF_SPEECH/
+    # INFERENCE_DONE, so end_ms is already somewhat after the real pause)
+    # or the network time for that audio to reach this agent from the
+    # speaker's browser. Report it with that caveat, not as the full
+    # mic-to-screen latency the architecture doc's "Caption delay" metric
+    # actually wants -- that also needs those two pieces, which aren't
+    # measured here.
+    delay_ms = now_ms - end_ms
     print(f"[caption_delay] {'final' if is_final else 'draft'} lang={language} engine={engine_name} delay_ms={delay_ms}")
+    if is_first_draft:
+        # The architecture doc's other half of "Caption delay": time to
+        # first draft word, from start_ms (when VAD first reported speech
+        # starting) rather than end_ms -- how long before *anything*
+        # appears on screen after someone starts talking, not how long
+        # after they stop.
+        print(f"[time_to_first_draft] lang={language} engine={engine_name} ms={now_ms - start_ms}")
     await publish(
         redis_client, livekit_room, speaker_id, segment_id, text, is_final, start_ms, end_ms,
         language, engine_name,

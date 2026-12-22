@@ -300,8 +300,8 @@ export default function Call() {
             joinNoticeShownRef.current = true;
             flashToast(
               roomInfo.save_transcript
-                ? "Captions and a transcript of this call will be saved for the host."
-                : "Captions are shown live only — this call's transcript isn't being saved."
+                ? "Captions are auto-generated and may contain errors. Captions and chat are saved — everyone in this call can view the transcript afterward."
+                : "Captions are auto-generated and may contain errors. Nothing from this call is being saved."
             );
           }
         })

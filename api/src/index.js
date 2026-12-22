@@ -82,7 +82,33 @@ const guestLimiter = rateLimit({
   message: { error: "rate_limited_15m" },
 });
 
-const passwordResetLimiter = rateLimit({
+// Each of forgot-password/reset-password/verify-email used to share one
+// limiter. That meant 5 requests/hour *total* across all three per IP — on
+// a shared IP (college Wi-Fi, an office), a handful of people verifying
+// their email could exhaust the quota and lock everyone else out of
+// resetting a forgotten password too, even though the two are unrelated.
+// Split so each route's quota is its own.
+const forgotPasswordLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  // Per IP *and* per email, same reasoning as loginLimiter above --
+  // otherwise everyone on one shared IP fights over one quota just because
+  // they're all asking to reset different accounts.
+  keyGenerator: (req) => `${ipKeyGenerator(req.ip)}:${(req.body?.email ?? "").trim().toLowerCase()}`,
+  message: { error: "rate_limited_1h" },
+});
+
+const resetPasswordLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "rate_limited_1h" },
+});
+
+const verifyEmailLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
   limit: 5,
   standardHeaders: true,
@@ -93,10 +119,12 @@ const passwordResetLimiter = rateLimit({
 app.use("/api/auth/login", loginLimiter);
 app.use("/api/auth/register", signupLimiter);
 app.use("/api/auth/guest", guestLimiter);
-app.use("/api/auth/forgot-password", passwordResetLimiter);
-app.use("/api/auth/reset-password", passwordResetLimiter);
-app.use("/api/auth/verify-email", passwordResetLimiter);
-app.use("/api/auth/resend-verification", passwordResetLimiter);
+app.use("/api/auth/forgot-password", forgotPasswordLimiter);
+app.use("/api/auth/reset-password", resetPasswordLimiter);
+app.use("/api/auth/verify-email", verifyEmailLimiter);
+// resend-verification is authenticated (requireAuth runs first) and keyed
+// by user id, not IP -- see its own limiter definition in routes/auth.js --
+// so it isn't bound here the way the unauthenticated routes above are.
 app.use("/api/auth", authRouter);
 app.use("/api/account", accountRouter);
 app.use("/api/rooms", roomsRouter);

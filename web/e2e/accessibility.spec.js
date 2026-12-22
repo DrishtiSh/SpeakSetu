@@ -51,6 +51,41 @@ test.describe("accessibility", () => {
     await checkNoViolations(page);
   });
 
+  // The entry screen above is "need_auth" -- before a real room is even
+  // fetched, so it never renders the save_transcript privacy note at all.
+  // That's exactly the gap that let a contrast violation in that note ship
+  // undetected: reach the actual "waiting" state, with a real room, so the
+  // note is on screen when axe runs.
+  test("the guest lobby waiting screen has no WCAG 2 A/AA violations", async ({ page, context, browser }) => {
+    const { token, user } = await registerHost();
+    const room = await createRoom(token, `Accessibility waiting-room ${Date.now()}`);
+
+    // The host has to actually join first -- joining first is what flips the
+    // room to "live", which is when a non-host's join_room gets a "waiting"
+    // result instead of "not_found".
+    const hostContext = await browser.newContext();
+    await hostContext.grantPermissions(["camera", "microphone"]);
+    const hostPage = await hostContext.newPage();
+    await hostPage.addInitScript(
+      ([t, u]) => {
+        localStorage.setItem("token", t);
+        localStorage.setItem("user", u);
+      },
+      [token, JSON.stringify(user)]
+    );
+    await hostPage.goto(`/rooms/${room.id}/lobby`);
+    await expect(hostPage).toHaveURL(new RegExp(`/rooms/${room.id}/call$`), { timeout: 20_000 });
+
+    await context.grantPermissions(["camera", "microphone"]);
+    await page.goto(`/rooms/${room.id}/lobby`);
+    await page.getByLabel("Your name").fill("Accessibility Guest");
+    await page.getByRole("button", { name: "Join as guest" }).click();
+    await expect(page.getByText("Waiting for the host to let you in")).toBeVisible({ timeout: 15_000 });
+
+    await checkNoViolations(page);
+    await hostContext.close();
+  });
+
   test("the authenticated dashboard has no WCAG 2 A/AA violations", async ({ page }) => {
     const { token, user } = await registerHost();
     await page.addInitScript(
@@ -78,6 +113,23 @@ test.describe("accessibility", () => {
     );
     await page.goto(`/rooms/${room.id}/lobby`);
     await expect(page).toHaveURL(new RegExp(`/rooms/${room.id}/call$`), { timeout: 20_000 });
+    await checkNoViolations(page);
+  });
+
+  // Previously not scanned at all -- the other instance of the same
+  // contrast bug the waiting-screen test above now catches lived here too.
+  test("the transcript screen has no WCAG 2 A/AA violations", async ({ page }) => {
+    const { token, user } = await registerHost();
+    const room = await createRoom(token, `Accessibility transcript ${Date.now()}`);
+    await page.addInitScript(
+      ([t, u]) => {
+        localStorage.setItem("token", t);
+        localStorage.setItem("user", u);
+      },
+      [token, JSON.stringify(user)]
+    );
+    await page.goto(`/rooms/${room.id}/transcript`);
+    await expect(page.getByRole("heading", { name: room.title })).toBeVisible();
     await checkNoViolations(page);
   });
 });

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import express, { Router } from "express";
+import { rateLimit } from "express-rate-limit";
 
 import { pool } from "../db/pool.js";
 import {
@@ -214,9 +215,23 @@ authRouter.post("/verify-email", async (req, res) => {
   res.json({ message: "Email verified.", user: rows[0] });
 });
 
+// Keyed by user id, not IP: this route is authenticated (requireAuth runs
+// first, so req.user is already set), and several different people on one
+// shared IP (college Wi-Fi, an office) each resending their own
+// verification email should each get their own 5/hour quota, not fight
+// over one shared bucket the way an IP-keyed limiter would force on them.
+const resendVerificationLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user.id,
+  message: { error: "rate_limited_1h" },
+});
+
 // POST /api/auth/resend-verification -> (authenticated) resends a fresh
 // verification link to my own account's email.
-authRouter.post("/resend-verification", requireAuth, async (req, res) => {
+authRouter.post("/resend-verification", requireAuth, resendVerificationLimiter, async (req, res) => {
   if (req.user.isGuest) return res.status(400).json({ error: "guests_have_no_email" });
 
   const { rows } = await pool.query("SELECT id, email, display_name, email_verified FROM users WHERE id = $1", [
@@ -512,19 +527,27 @@ async function findOrCreateOauthUser(provider, profile) {
       [email, passwordHash, displayName.slice(0, 80), canLinkByEmail]
     );
     user = rows[0];
-  } else {
-    // First time linking a verified login to an existing account. Our own
-    // sign-up never verifies emails, so this same address could have been
-    // pre-registered by someone else — with a password they know, or with
-    // an earlier Microsoft/unverified OAuth login — specifically to ride
-    // along once the real owner links a verified login. Clearing the
-    // password (bumping password_changed_at, which invalidates any session
-    // it already issued) only closes the password half of that; every
-    // other oauth_identities row on this account (another provider's
-    // login, or a connected calendar with its tokens) is a second way in
-    // that would otherwise survive this takeover untouched, so it's wiped
-    // too — the real owner re-links/re-connects whatever they actually
-    // want from here.
+  } else if (!user.email_verified) {
+    // First time linking a verified login to an existing account whose own
+    // email was never independently verified. Our own sign-up never checks
+    // it, so this same address could have been pre-registered by someone
+    // else — with a password they know, or with an earlier Microsoft/
+    // unverified OAuth login — specifically to ride along once the real
+    // owner links a verified login. Clearing the password (bumping
+    // password_changed_at, which invalidates any session it already
+    // issued) only closes the password half of that; every other
+    // oauth_identities row on this account (another provider's login, or a
+    // connected calendar with its tokens) is a second way in that would
+    // otherwise survive this takeover untouched, so it's wiped too — the
+    // real owner re-links/re-connects whatever they actually want from
+    // here.
+    //
+    // An already-verified account's email ownership was already proven
+    // through another channel (password reset, or the verify-email flow),
+    // so this login is just more proof of the same thing, not evidence of
+    // a takeover — its password and any other linked logins are left
+    // alone (see POST /reset-password's wasVerified check for the same
+    // reasoning applied the other direction).
     const passwordHash = await hashPassword(crypto.randomUUID());
     await pool.query(
       "UPDATE users SET password_hash = $1, password_changed_at = $2, email_verified = true WHERE id = $3",

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import {
   Mail,
@@ -487,9 +487,17 @@ function ForgotPasswordForm({ onBack }) {
 
 function VerifyEmailScreen({ token, onDone }) {
   const [status, setStatus] = useState("verifying"); // "verifying" | "done" | "error"
+  // The verify token is single-use server-side -- in dev, StrictMode fires
+  // this effect twice, and without this guard both calls go out: the first
+  // verifies and consumes the token, the second then gets
+  // verify_link_invalid back, and whichever resolves last wins, sometimes
+  // showing the error screen after a verification that actually succeeded.
+  const verifiedRef = useRef(false);
   usePageTitle("Verify email");
 
   useEffect(() => {
+    if (verifiedRef.current) return;
+    verifiedRef.current = true;
     verifyEmail(token)
       .then(() => setStatus("done"))
       .catch(() => setStatus("error"));
