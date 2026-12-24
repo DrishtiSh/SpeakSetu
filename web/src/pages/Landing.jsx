@@ -30,7 +30,7 @@ const NAV_LINKS = [
 
 const TRUST_ITEMS = [
   { icon: GitBranch, label: "Open source · self-hostable" },
-  { icon: Globe2, label: "English and Hindi (Hinglish coming soon)" },
+  { icon: Globe2, label: "English, Hindi and Hinglish" },
   { icon: CheckCircle2, label: "Working towards WCAG 2.1 AA" },
 ];
 
@@ -43,9 +43,8 @@ const FEATURES = [
   {
     icon: Captions,
     accent: "brand",
-    title: "Live captions, both languages",
-    body: "Words appear as people speak and settle a moment later, in English or Hindi, under each person's video.",
-    comingSoon: true,
+    title: "Live captions, three ways to speak",
+    body: "Words appear as people speak and settle a moment later, in English, Hindi or Hinglish, shown in Devanagari or Latin script.",
   },
   {
     icon: MessageSquareText,
@@ -58,20 +57,19 @@ const FEATURES = [
     accent: "brand",
     title: "Transcript + AI summary",
     body: "Every call ends with a searchable, who-said-what transcript and a short AI summary of decisions and action items.",
-    comingSoon: true,
   },
   {
     icon: Keyboard,
     accent: "accent",
     title: "Built to be accessible",
-    body: "Works with a keyboard and a screen reader. High-contrast, resizable captions arrive with live captions.",
+    body: "Works with a keyboard and a screen reader, with high-contrast, resizable captions you can place where they're easiest to read.",
   },
 ];
 
 const STEPS = [
   { n: "01", title: "Create a call", body: "Log in, name the call, and share one link with everyone joining." },
   { n: "02", title: "Speak or type", body: "Each person's mic feeds live captions; typed messages get read aloud." },
-  { n: "03", title: "Leave with a transcript", body: "Coming soon: a searchable transcript and AI summary when you hang up." },
+  { n: "03", title: "Leave with a transcript", body: "A searchable transcript and AI summary are ready shortly after you hang up." },
 ];
 
 export default function Landing({ onGetStarted, onLogin }) {
@@ -197,8 +195,8 @@ function Hero({ onGetStarted, onJoinCall }) {
           </h1>
 
           <p className="mt-6 max-w-md text-lg text-ink-600 dark:text-ink-400">
-            Typed messages read aloud to the room today, with live English and Hindi captions
-            and searchable transcripts coming soon. Open source and self-hostable.
+            Live captions in English, Hindi and Hinglish, typed messages read aloud to the room,
+            and a searchable transcript when you hang up. Open source and self-hostable.
           </p>
 
           <div className="mt-8 flex flex-col gap-3 sm:flex-row">
