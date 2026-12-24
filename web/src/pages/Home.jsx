@@ -51,6 +51,7 @@ import ThemeToggle from "../components/ThemeToggle.jsx";
 import { GoogleIcon, MicrosoftIcon } from "../components/BrandIcons.jsx";
 import Landing from "./Landing.jsx";
 import { extractRoomId } from "../lib/rooms.js";
+import { useOauthProviders } from "../lib/useOauthProviders.js";
 import { usePageTitle } from "../lib/usePageTitle.js";
 
 const ROOM_STATUS_LABELS = { waiting: "Not started", live: "Live", ended: "Ended", cancelled: "Cancelled" };
@@ -183,6 +184,7 @@ export default function Home() {
 }
 
 function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
+  const oauthProviders = useOauthProviders();
   const [form, setForm] = useState({ email: "", password: "", confirmPassword: "", displayName: "", spokenLanguage: "en" });
   const [fieldErrors, setFieldErrors] = useState({});
   const [error, setError] = useState(null);
@@ -383,7 +385,7 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
           </form>
           )}
 
-          {!forgotOpen && (
+          {!forgotOpen && (oauthProviders.google || oauthProviders.microsoft) && (
             <>
               <div className="my-5 flex items-center gap-3">
                 <div className="h-px flex-1 bg-ink-200 dark:bg-ink-700" />
@@ -391,14 +393,18 @@ function AuthScreen({ next, mode, setMode, onAuthed, onBack }) {
                 <div className="h-px flex-1 bg-ink-200 dark:bg-ink-700" />
               </div>
               <div className="space-y-2.5">
-                <Button href={oauthStartUrl("google", next)} variant="secondary" size="lg" className="w-full">
-                  <GoogleIcon className="h-4 w-4" />
-                  Continue with Google
-                </Button>
-                <Button href={oauthStartUrl("microsoft", next)} variant="secondary" size="lg" className="w-full">
-                  <MicrosoftIcon className="h-4 w-4" />
-                  Continue with Microsoft
-                </Button>
+                {oauthProviders.google && (
+                  <Button href={oauthStartUrl("google", next)} variant="secondary" size="lg" className="w-full">
+                    <GoogleIcon className="h-4 w-4" />
+                    Continue with Google
+                  </Button>
+                )}
+                {oauthProviders.microsoft && (
+                  <Button href={oauthStartUrl("microsoft", next)} variant="secondary" size="lg" className="w-full">
+                    <MicrosoftIcon className="h-4 w-4" />
+                    Continue with Microsoft
+                  </Button>
+                )}
               </div>
             </>
           )}

@@ -11,6 +11,7 @@ import Select from "../components/ui/Select.jsx";
 import Logo from "../components/Logo.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
 import { GoogleIcon, MicrosoftIcon } from "../components/BrandIcons.jsx";
+import { useOauthProviders } from "../lib/useOauthProviders.js";
 
 export default function Account() {
   const navigate = useNavigate();
@@ -288,6 +289,8 @@ const LOGIN_PROVIDERS = [
 // which it refuses for Microsoft (and for an unverified Google email)
 // specifically to avoid an account-takeover vector ("nOAuth").
 function LinkedAccountsCard() {
+  const oauthProviders = useOauthProviders();
+  const availableProviders = LOGIN_PROVIDERS.filter(({ id }) => oauthProviders[id]);
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const [linked, setLinked] = useState([]);
@@ -320,6 +323,10 @@ function LinkedAccountsCard() {
     beginOauthFlow(provider, "link_identity");
   }
 
+  // Nothing set up on the server for this card -- hide it rather than show
+  // buttons that can only lead to an error.
+  if (availableProviders.length === 0) return null;
+
   return (
     <Card className="p-6">
       <h2 className="flex items-center gap-2 text-base font-semibold text-ink-900 dark:text-white">
@@ -332,7 +339,7 @@ function LinkedAccountsCard() {
       {error && <p className="mt-3 text-sm text-rose-600 dark:text-rose-400">{error}</p>}
       {!loading && (
         <div className="mt-4 space-y-2.5">
-          {LOGIN_PROVIDERS.map(({ id, label, Icon }) => (
+          {availableProviders.map(({ id, label, Icon }) => (
             <div
               key={id}
               className="flex items-center justify-between rounded-lg border border-ink-200 px-3 py-2.5 dark:border-ink-700"
@@ -366,6 +373,8 @@ const CALENDAR_PROVIDERS = [
 // that route's comment in api/src/routes/auth.js for why it has to be a
 // real form POST and not a fetch-then-navigate through a URL.
 function CalendarCard() {
+  const oauthProviders = useOauthProviders();
+  const availableProviders = CALENDAR_PROVIDERS.filter(({ id }) => oauthProviders[id]);
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const [connected, setConnected] = useState([]);
@@ -405,6 +414,10 @@ function CalendarCard() {
     setConnected((c) => c.filter((p) => p !== provider));
   }
 
+  // Nothing set up on the server for this card -- hide it rather than show
+  // buttons that can only lead to an error.
+  if (availableProviders.length === 0) return null;
+
   return (
     <Card className="p-6">
       <h2 className="flex items-center gap-2 text-base font-semibold text-ink-900 dark:text-white">
@@ -417,7 +430,7 @@ function CalendarCard() {
       {error && <p className="mt-3 text-sm text-rose-600 dark:text-rose-400">{error}</p>}
       {!loading && (
         <div className="mt-4 space-y-2.5">
-          {CALENDAR_PROVIDERS.map(({ id, label, Icon }) => (
+          {availableProviders.map(({ id, label, Icon }) => (
             <div
               key={id}
               className="flex items-center justify-between rounded-lg border border-ink-200 px-3 py-2.5 dark:border-ink-700"

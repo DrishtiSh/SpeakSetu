@@ -251,6 +251,15 @@ authRouter.post("/resend-verification", requireAuth, resendVerificationLimiter, 
 // login page. A plain browser navigation, not a fetch — the frontend just
 // links to this. ?next= is an optional deep-link target (e.g. a call to
 // join) carried through the whole round trip via the signed state token.
+// GET /api/auth/providers -> { google: bool, microsoft: bool }
+// Which Google/Microsoft sign-in options are actually set up on this server
+// (both a client id and secret present), so the web app only shows buttons
+// that will work -- leave a provider's keys out of the server's .env and its
+// button disappears everywhere (sign-in, linking accounts, calendar).
+authRouter.get("/providers", (_req, res) => {
+  res.json({ google: isOauthConfigured("google"), microsoft: isOauthConfigured("microsoft") });
+});
+
 authRouter.get("/:provider/start", (req, res) => {
   const { provider } = req.params;
   if (!PROVIDERS[provider]) return res.status(404).json({ error: "not_found" });
